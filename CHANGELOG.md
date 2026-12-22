@@ -14,6 +14,8 @@ Root cause repairs before the 2027 season.
 - **Fixed:** the live feed still showing last season's final race moved the new season's race back a year.
 - **Fixed:** a race page listing only part of a weekend replaced good session times.
 - **Fixed:** timing that arrives before its session announcement is recovered with a full snapshot.
+- **Added:** `HOST`, so that only the app on the same machine can connect.
+- **Fixed:** a process that was stopping could end before a refused write to Turso was stored.
 - **Changed:** `/calendar` answers 503 until the first calendar is loaded, instead of an empty list.
 - **Added:** `session_status` on results, the 2027 circuits, and a weekend simulator in `tools/simulator`.
 - **Fixed:** an index-keyed patch replaced a whole list, which lost tyres and sector times.
