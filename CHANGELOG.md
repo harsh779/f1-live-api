@@ -4,6 +4,23 @@ All notable updates to the F1 Insights API.
 
 ---
 
+## v4.0.0 - 2026-12-22
+
+Root cause repairs before the 2027 season.
+
+- **Added:** `GET /results/race/:slug`, `season` and `slug` on races and results, `country_code`, `lat` and `lon` on every race, `archive` and `season` on `/status`, `F1_SEASON`, `API_KEY_RATE_LIMIT`, `TRUST_PROXY`.
+- **Fixed:** an index-keyed patch replaced a whole list, which lost tyres and sector times.
+- **Fixed:** a restart after a session stored an empty result over the good one, on disk and in Turso.
+- **Fixed:** every reconnect repeated the race control and radio messages.
+- **Fixed:** one unreadable F1.com page renumbered every later race.
+- **Fixed:** results of another season or another race could answer a round lookup.
+- **Fixed:** sessions captured live had no archive path, so telemetry could never be found.
+- **Fixed:** the standings fallback still awarded a fastest lap point.
+- **Changed:** `/results` and `/results/round/:round` return one season. `country`, `city` and `circuit` hold real values where F1.com repeats the race name.
+- **Changed:** startup restores saved data before connecting to F1, and shutdown saves live state.
+- **Changed:** Node.js 22 or later. GitHub Actions runs tests. All known vulnerable packages updated.
+- **Removed:** the Fly deploy workflow (it watched a branch that does not exist), the committed live state file, the static season schedule, and `scripts/populate_turso.js`, which wrote to Turso without any quality check.
+
 ## v3.6.1 — 2026-06-13
 
 Hardening of the v3.6 live-session rewrite (found in code review):

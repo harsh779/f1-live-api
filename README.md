@@ -32,7 +32,7 @@ The API connects to F1's SignalR WebSocket at `livetiming.formula1.com`, subscri
 | Historical data | Full F1 archive access — every session back to 2018 |
 | Session persistence | Results auto-saved with embedded driver info on session finalisation |
 | Championship standings | Official Formula1.com rank/points enriched with Race-only wins and podiums |
-| 2026 calendar | Dynamic F1.com calendar with live timing archive round mapping |
+| Season calendar | Read from F1.com, one season at a time, keyed by race slug |
 | CSV export | Append `?format=csv` to any endpoint for CSV output |
 | Rate limiting | 100 req/min per IP, 10 SSE connections/min (RateLimit-* headers) |
 | Authentication | Optional API key via `x-api-key` header or `?api_key=` query param |
@@ -42,6 +42,8 @@ The API connects to F1's SignalR WebSocket at `livetiming.formula1.com`, subscri
 
 ## Recent fixes
 
+- A restart can no longer replace a saved race with an empty or poorer copy (v4.0.0).
+- Results are looked up by race slug and matched by date, so renumbered rounds cannot return the wrong Grand Prix (v4.0.0).
 - Dynamic calendar data now comes from F1.com racing pages and the F1 live timing static index instead of static runtime schedule data.
 - `GET /calendar` serves the dynamic calendar, and `POST /calendar/refresh` can refresh it on demand.
 - Result backfill uses API timing rounds, so display rounds and F1 archive rounds can differ safely.
@@ -56,7 +58,7 @@ The API connects to F1's SignalR WebSocket at `livetiming.formula1.com`, subscri
 
 ### Running Locally
 
-**Prerequisites:** Node.js 18+
+**Prerequisites:** Node.js 22+
 
 ```bash
 git clone https://github.com/harsh779/f1-live-api.git
@@ -120,8 +122,11 @@ All responses include standard rate limit headers:
 
 | Limit | Scope |
 |-------|-------|
-| 100 req/min | All endpoints (per IP) |
-| 10 connections/min | SSE stream endpoints (per IP) |
+| 100 req/min | All endpoints, per address, without a key |
+| 10 connections/min | SSE stream endpoints, per address, without a key |
+| `API_KEY_RATE_LIMIT` (1200) req/min | All endpoints, per API key. Streams get a quarter of it |
+
+An app server that speaks for many users should send an API key. Without one, all of its users share a single visitor's allowance.
 
 ---
 
@@ -250,12 +255,16 @@ All SSE endpoints send an initial `snapshot` event on connect, then push live `d
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/calendar` | Full 2026 season — all 24 rounds with track coordinates |
+| GET | `/calendar` | The full season with track facts and coordinates |
+| POST | `/calendar/refresh` | Refresh now. At most one real refresh a minute |
 | GET | `/calendar/next` | Next upcoming session with minute countdown, sprint flag, track info, and all weekend sessions |
 | GET | `/calendar/current` | Active race weekend (4-hour buffer after final session) |
 | GET | `/calendar/:round` | Details for a specific round number |
 
+A race is identified by `season` and `slug`. `round` is only its place in the current calendar, and it can change when F1 adds or cancels a race. A refresh is all or nothing: if a race page cannot be read, that race keeps its last-good entry.
+
 Each round includes:
+- `season`, `slug` and `country_code` (ISO, lower case)
 - Round number, name, country, circuit
 - All session times (FP1, FP2, FP3, Qualifying, Sprint Qualifying, Sprint, Race)
 - Sprint weekend detection (`has_sprint`)
@@ -266,13 +275,14 @@ Each round includes:
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/results` | List all saved session results |
+| GET | `/results?season=` | List saved session results of one season |
+| GET | `/results/race/:slug?season=` | Every saved session of one race weekend. **Use this one for scoring** |
 | GET | `/results/:filename` | Full result for a saved session (includes embedded driver info) |
-| GET | `/results/round/:round` | All sessions for a given round number |
+| GET | `/results/round/:round?season=` | Sessions by F1's own meeting number, which can differ from the calendar round |
 | GET | `/standings/drivers` | Driver championship standings |
 | GET | `/standings/constructors` | Constructor championship standings |
 
-Results are saved automatically when a session is finalised. Each result includes:
+Results are saved automatically when a session is finalised. A stored result is only replaced by one with at least as many classified drivers, on disk and in Turso. Each result includes:
 - Full classification (position, gaps, best laps, laps completed)
 - Tyre stint data (compounds, stint lengths, new/used)
 - Speed trap data (I1, I2, FL, ST)
@@ -282,10 +292,10 @@ Results are saved automatically when a session is finalised. Each result include
 
 Filenames follow the pattern `2026_R01_Race.json` (validated against `^\d{4}_R\d{2}_\w+\.json$`).
 
-Standings use the 2026 points system:
+Standings use this points system:
 - **Race:** 25 / 18 / 15 / 12 / 10 / 8 / 6 / 4 / 2 / 1
 - **Sprint:** 8 / 7 / 6 / 5 / 4 / 3 / 2 / 1
-- **Fastest Lap:** +1 point (race only, must finish P1-P10)
+- There is no fastest lap point. F1 abolished it from 2025.
 
 ### Historical Data
 
@@ -294,6 +304,8 @@ Standings use the 2026 points system:
 | GET | `/history` | List available seasons from F1 archive |
 | GET | `/history/:year` | List all meetings and sessions for a season |
 | GET | `/history/session?path=...&topic=...` | Fetch archived session data by topic |
+
+If F1 refuses the archive, these endpoints answer 503 and `/status` reports it under `archive`. The API then waits before asking again.
 
 The history endpoints proxy the F1 static archive at `livetiming.formula1.com/static/`. Responses are cached in-memory with a 5-minute TTL. Path parameters are validated against `^[\w\-./]+$` to prevent traversal attacks. UTF-8 BOM is stripped automatically from F1's archive responses.
 
@@ -562,7 +574,13 @@ curl -N https://f1-live-api.onrender.com/stream/timing
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PORT` | `3000` | Server port |
+| `F1_SEASON` | `2026` | The season to serve. Set it to `2027` to roll over |
 | `API_KEYS` | *(none)* | Comma-separated API keys. Auth is disabled when unset |
+| `API_KEY_RATE_LIMIT` | `1200` | Requests per minute for each API key |
+| `TRUST_PROXY` | *(off)* | Number of proxies in front of the API. Set it on any host that adds `X-Forwarded-For`, or all visitors look like one address |
+| `DATA_DIR` | `src/data` | Where results, calendar and live state are kept |
+| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | *(none)* | Durable copy. Needed on any host with a temporary disk |
+| `F1_PROXY_URL` | *(none)* | HTTP CONNECT proxy for the live connection |
 
 ---
 
@@ -578,14 +596,25 @@ curl -N https://f1-live-api.onrender.com/stream/timing
 | Race control messages | As issued |
 | Pit stops | On each stint change |
 | Standings | After each finalised race/sprint |
-| Calendar | Static (2026 season) |
+| Calendar | Refreshed every 15 minutes |
 | Historical data | Cached 5 min from F1 archive |
+
+---
+
+## Development
+
+```bash
+npm ci
+npm test   # syntax check and behaviour tests, no network needed
+```
+
+GitHub Actions runs the same tests and a package audit on every push and pull request.
 
 ---
 
 ## Stack
 
-- **Runtime:** Node.js 18+
+- **Runtime:** Node.js 22+
 - **Framework:** Express 5
 - **WebSocket:** `ws`
 - **Rate Limiting:** `express-rate-limit`
