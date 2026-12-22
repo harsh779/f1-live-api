@@ -48,6 +48,20 @@ test('a race with no results returns none, never another race', async () => {
   assert.equal((await get('/results/race/atlantis')).status, 404);
 });
 
+test('an empty calendar is reported as not ready, not as an answer', async () => {
+  const before = calendarService.getCalendar();
+  calendarService._setCalendar([]);
+  try {
+    for (const path of ['/calendar', '/calendar/next', '/calendar/current', '/calendar/1']) {
+      const response = await fetch(base + path, { headers: { 'x-api-key': 'app-key' } });
+      assert.equal(response.status, 503, path);
+      assert.equal(response.headers.get('retry-after'), '10');
+    }
+  } finally {
+    calendarService._setCalendar(before);
+  }
+});
+
 test('results are limited to one season', async () => {
   const seasons = async q => (await (await get('/results' + q)).json()).map(r => r.season);
   assert.deepEqual(new Set(await seasons('')), new Set([2026]));

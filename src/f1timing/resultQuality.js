@@ -20,7 +20,7 @@ function detailScore(result) {
   const rows = classified(result);
   const fields = rows.reduce((sum, r) => sum
     + (r.laps_completed != null) + (r.best_lap_time != null) + (r.interval != null || r.gap_to_leader != null)
-    + ((r.stints || []).length > 0) + ((r.sectors || []).some(s => s?.value) ? 1 : 0), 0);
+    + (r.grid != null) + ((r.stints || []).length > 0) + ((r.sectors || []).some(s => s?.value) ? 1 : 0), 0);
   return fields + (result?.meta?.archive_path ? 1 : 0) + (result?.meta?.total_laps ? 1 : 0);
 }
 
@@ -72,4 +72,15 @@ function bestPerSession(entries) {
   return [...groups.values()].map(group => group.sort(compareStored)[0]);
 }
 
-module.exports = { FINAL_STATUSES, isFinal, normalizeName, isUsableResult, isBetterResult, bestPerSession, classifiedCount: r => classified(r).length };
+/** Laps per driver and places without duplicates: the signature of one finished session. */
+function classificationKey(lines) {
+  const rows = Object.entries(lines || {}).filter(([num]) => /^\d+$/.test(num));
+  const places = rows.map(([, line]) => Number(line.Position));
+  if (!rows.length || places.some(place => !Number.isInteger(place)) || new Set(places).size !== rows.length) return null;
+  return {
+    laps: JSON.stringify(rows.map(([num, line]) => [num, line.NumberOfLaps ?? null])),
+    order: JSON.stringify(rows.map(([num, line]) => [num, line.Position, Boolean(line.Retired), Boolean(line.Stopped)])),
+  };
+}
+
+module.exports = { classificationKey, FINAL_STATUSES, isFinal, normalizeName, isUsableResult, isBetterResult, bestPerSession, classifiedCount: r => classified(r).length };

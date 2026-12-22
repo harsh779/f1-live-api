@@ -69,3 +69,33 @@ test('a tyre survives an ordinary lap update end to end through the feed client'
   handleFrames(frame({ type: 1, target: 'feed', arguments: ['TimingAppData', { Lines: { 44: { Stints: { 0: { TotalLaps: 5 } } } } }] }));
   assert.deepEqual(state.timingAppData.Lines['44'].Stints, [{ Compound: 'SOFT', TotalLaps: 5 }]);
 });
+
+const rows = (order, laps = 10) => ({ Lines: Object.fromEntries(order.map((num, i) => [num, { Position: String(i + 1), NumberOfLaps: laps }])) });
+
+test('a correction after the final result is stored, the next session is not', () => {
+  const { loadResult } = require('../src/f1timing/persistence');
+  state.reset();
+  let filename;
+  state.once('session:saved', event => { filename = event.filename; });
+  state.applySnapshot({ SessionInfo: sessionInfo({ Key: 501, StartDate: '2026-07-05T15:00:00' }), TimingData: rows(['1', '2', '3']), DriverList: driverList(3), TimingAppData: { Lines: { 1: { GridPos: '3' }, 2: { GridPos: '0' } } } });
+  const order = () => loadResult(filename).results.map(r => r.driver_number).join();
+  assert.equal(order(), '1,2,3');
+  assert.deepEqual(loadResult(filename).results.map(r => r.grid), [3, 0, undefined]);
+  state.applyUpdate('TimingData', { Lines: { 1: { Position: '2' }, 2: { Position: '1' } } });
+  assert.equal(order(), '2,1,3', 'the penalty is taken over');
+  state.applyUpdate('TimingData', { Lines: { 1: { Position: '1', NumberOfLaps: 0 }, 2: { Position: '2', NumberOfLaps: 0 }, 3: { NumberOfLaps: 0 } } });
+  assert.equal(order(), '2,1,3', 'timing of the next session changes nothing');
+});
+
+test('a new session asks for a full snapshot, a snapshot itself does not', () => {
+  state.reset();
+  let asked = 0;
+  const count = () => { asked += 1; };
+  state.on('session:changed', count);
+  state.applySnapshot({ SessionInfo: sessionInfo({ Key: 601 }) });
+  state.applySnapshot({ SessionInfo: sessionInfo({ Key: 602 }) });
+  assert.equal(asked, 0);
+  state.applyUpdate('SessionInfo', sessionInfo({ Key: 603 }));
+  assert.equal(asked, 1);
+  state.off('session:changed', count);
+});

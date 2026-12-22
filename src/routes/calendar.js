@@ -4,7 +4,13 @@ const calendarService = require('../data/calendarService');
 const router = Router();
 
 /** GET /calendar - full season calendar */
-router.get('/', (req, res) => {
+/** Until the first refresh has finished there is nothing to say. An empty list would look like an answer. */
+function requireCalendar(_req, res, next) {
+  if (calendarService.getCalendar().length > 0) return next();
+  res.set('Retry-After', '10').status(503).json({ error: 'The calendar is still loading. Try again in a few seconds.' });
+}
+
+router.get('/', requireCalendar, (req, res) => {
   res.json(calendarService.getCalendar());
 });
 
@@ -31,7 +37,7 @@ router.post('/refresh', async (_req, res) => {
 });
 
 /** GET /calendar/next - next upcoming session */
-router.get('/next', (req, res) => {
+router.get('/next', requireCalendar, (req, res) => {
   const now = new Date();
 
   for (const race of calendarService.getCalendar()) {
@@ -67,7 +73,7 @@ router.get('/next', (req, res) => {
 });
 
 /** GET /calendar/current - the current race weekend (if ongoing) */
-router.get('/current', (req, res) => {
+router.get('/current', requireCalendar, (req, res) => {
   const now = new Date();
 
   const current = calendarService.getCalendar().find(race => {
@@ -85,7 +91,7 @@ router.get('/current', (req, res) => {
 });
 
 /** GET /calendar/:round - specific round */
-router.get('/:round', (req, res) => {
+router.get('/:round', requireCalendar, (req, res) => {
   const round = parseInt(req.params.round);
   const race  = calendarService.getCalendar().find(r => r.round === round);
   if (!race) return res.status(404).json({ error: `Round ${round} not found` });

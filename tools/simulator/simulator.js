@@ -33,6 +33,7 @@ class Simulator {
     this.sockets = new Set();
     this.accepting = true;
     this.brokenPages = new Set();
+    this.partialPages = new Map(); // slug -> session keys the page leaves out
     this.connections = 0;
     this.sessionKey = 9000;
   }
@@ -69,7 +70,7 @@ class Simulator {
     if (this.brokenPages.has(race.slug)) return send(503, 'broken');
     const event = {
       '@type': 'SportsEvent', name: race.name, location: { name: race.name, address: race.name },
-      subEvent: Object.entries(race.sessions).map(([key, time]) => ({ name: `${PAGE_NAMES[key]} - ${race.name}`, startDate: time })),
+      subEvent: Object.entries(race.sessions).filter(([key]) => !this.partialPages.get(race.slug)?.includes(key)).map(([key, time]) => ({ name: `${PAGE_NAMES[key]} - ${race.name}`, startDate: time })),
     };
     return send(200, `<script type="application/ld+json">${JSON.stringify(event)}</script>`);
   }
@@ -112,9 +113,11 @@ class Simulator {
 
   /**
    * Load a session. `result` is a saved result file of f1-live-api and decides
-   * how the session will end. `grid` is the order it starts in.
+   * how the session will end. `order` is the order it starts in and `gridPos` the
+   * official starting places by car number (default: the same order).
+   * With `lateInfo`, F1 announces the new session after its first timing data.
    */
-  startSession(race, key, result, grid) {
+  startSession(race, key, result, { order: grid, gridPos = {}, lateInfo = false } = {}) {
     const name = PAGE_NAMES[key];
     const start = new Date(race.sessions[key]);
     const drivers = Object.entries(result.drivers);
@@ -147,7 +150,10 @@ class Simulator {
           BestLapTime: { Value: '' }, LastLapTime: { Value: '' },
         }])),
       },
-      TimingAppData: { Lines: Object.fromEntries(drivers.map(([num]) => [num, { Stints: [{ Compound: 'MEDIUM', New: 'true', TotalLaps: 0 }] }])) },
+      TimingAppData: { Lines: Object.fromEntries(drivers.map(([num]) => [num, {
+        Stints: [{ Compound: 'MEDIUM', New: 'true', TotalLaps: 0 }],
+        ...(['race', 'sprint'].includes(key) && { GridPos: String(gridPos[num] ?? order.indexOf(num) + 1) }),
+      }])) },
       TimingStats: { Lines: Object.fromEntries(drivers.map(([num]) => [num, { PersonalBestLapTime: { Value: '' }, BestSectors: [{}, {}, {}], BestSpeeds: {} }])) },
       SessionInfo: {
         Meeting: { Key: 5000 + this.races.indexOf(race), Name: race.name, Number: this.races.indexOf(race) + 3, Location: race.name, Country: { Name: 'Simulated' }, Circuit: { ShortName: race.name } },
@@ -157,7 +163,9 @@ class Simulator {
     };
     // F1 replaces every topic when a session starts. SessionInfo carries the new key.
     const { SessionInfo, ...rest } = clone(this.topics);
-    this.sockets.forEach(ws => [['SessionInfo', SessionInfo], ...Object.entries(rest)].forEach(([topic, data]) =>
+    const messages = [['SessionInfo', SessionInfo], ...Object.entries(rest)];
+    if (lateInfo) messages.push(messages.shift());
+    this.sockets.forEach(ws => messages.forEach(([topic, data]) =>
       ws.send(JSON.stringify({ type: 1, target: 'feed', arguments: [topic, data, ''] }) + SEP)));
   }
 
@@ -194,6 +202,14 @@ class Simulator {
     const Cars = Object.fromEntries(Object.keys(result.drivers).map(num => [num, { Channels: { 0: 11000, 2: 300, 3: 8, 4: 100, 5: 0, 45: 8 } }]));
     const frame = JSON.stringify({ type: 1, target: 'feed', arguments: ['CarData.z', deflate({ Entries: [{ Utc: new Date().toISOString(), Cars }] }), ''] }) + SEP;
     this.sockets.forEach(ws => ws.send(frame));
+  }
+
+  /** The stewards swap two finishers after the session is over. */
+  correct(first, second) {
+    const lines = this.topics.TimingData.Lines;
+    const [a, b] = [lines[first], lines[second]];
+    const change = { [first]: { Position: b.Position, Line: b.Line }, [second]: { Position: a.Position, Line: a.Line } };
+    this.send('TimingData', { Lines: change });
   }
 
   /** Everyone crosses the line in the order of the result this session is based on. */

@@ -1,5 +1,6 @@
 const { EventEmitter } = require('events');
 const { deepMerge }    = require('./merge');
+const { classificationKey } = require('./resultQuality');
 const persistence      = require('./persistence');
 
 /** Which state field holds each feed topic. */
@@ -158,7 +159,7 @@ class F1State extends EventEmitter {
     for (const [topic, data] of present) {
       const field = TOPIC_FIELDS[topic];
       if (!field) continue;
-      if (topic === 'SessionInfo') this._resetIfNewSession(data);
+      if (topic === 'SessionInfo') this._resetIfNewSession(data, { complete: true });
       this[field] = data;
     }
     for (const [topic, data] of present) this._announce(topic, data);
@@ -166,12 +167,16 @@ class F1State extends EventEmitter {
   }
 
   /** A changed SessionInfo.Key means F1 rolled to a different session. */
-  _resetIfNewSession(info) {
+  _resetIfNewSession(info, { complete = false } = {}) {
     const incoming = info?.Key;
     const current  = this.sessionInfo?.Key;
     if (incoming != null && current != null && incoming !== current) {
       this._resetSessionScopedState();
       this._savedStatus = null;
+      this._savedKey = null;
+      // Timing for the new session may have arrived before this message and was just
+      // cleared with the old session's. Only a full snapshot can bring it back.
+      if (!complete) this.emit('session:changed');
     }
   }
 
@@ -187,16 +192,27 @@ class F1State extends EventEmitter {
    * Archive the session once it is over: on 'Finished' (provisional) and again
    * on 'Finalised'/'Ends' (steward confirmed). A session with no classification
    * yet is left unarchived, so the next timing update tries again.
+   *
+   * After the final copy, F1 may still correct the order, for example for a
+   * penalty. A new order over the same laps is such a correction. Anything else
+   * belongs to the next session and must not touch this result.
    */
   _archiveIfFinished() {
     const status = this.sessionInfo?.SessionStatus;
     const stage  = status === 'Finalised' || status === 'Ends' ? 'final'
       : status === 'Finished' ? 'provisional' : null;
-    if (!stage || this._savedStatus === 'final' || this._savedStatus === stage) return;
+    if (!stage) return;
+    const key = classificationKey(this.timingData?.Lines);
+    if (this._savedStatus === 'final' || this._savedStatus === stage) {
+      const corrected = key && this._savedKey && key.laps === this._savedKey.laps && key.order !== this._savedKey.order;
+      if (!corrected) return;
+      console.log('[F1] The classification was corrected after the session');
+    }
 
     const { filename } = persistence.saveSessionResult(this);
     if (!filename) return;
     this._savedStatus = stage;
+    this._savedKey = key;
     this.emit('session:saved', { filename, session: this.sessionInfo });
   }
 

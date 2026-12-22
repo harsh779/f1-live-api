@@ -167,10 +167,18 @@ async function rehydrateFromTurso() {
  * Turn one session's raw feed state into the stored result document.
  * The same builder serves live captures and archive backfill.
  */
+/** F1's own starting place, after penalties. 0 is a pit lane start. Undefined when F1 did not send one. */
+function startingPlace(value) {
+  const place = value === undefined || value === null || value === '' ? NaN : Number(value);
+  return Number.isInteger(place) && place >= 0 ? place : undefined;
+}
+
 function buildSessionResult({ sessionInfo, timingData, timingAppData, timingStats, weatherData, lapCount, driverList }) {
   const lines = timingData?.Lines || {};
   const appLines = timingAppData?.Lines || {};
   const statLines = timingStats?.Lines || {};
+
+  const startsFromGrid = sessionInfo.Type === 'Race';
 
   // Build classified results
   const results = Object.entries(lines)
@@ -189,6 +197,7 @@ function buildSessionResult({ sessionInfo, timingData, timingAppData, timingStat
       return {
         position,
         driver_number: num,
+        grid: startsFromGrid ? startingPlace(app.GridPos) : undefined,
         laps_completed: td.NumberOfLaps || null,
         gap_to_leader: position === 1 ? null : (td.GapToLeader || finalSessionStats.TimeDiffToFastest || null),
         interval: position === 1 ? null : (td.IntervalToPositionAhead?.Value || finalSessionStats.TimeDifftoPositionAhead || null),

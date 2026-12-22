@@ -104,3 +104,14 @@ test('the last race of the old season never changes the new calendar', () => {
   assert.equal(calendar.applySessionInfo(live(`${SEASON}-12-12T18:00:00`)), true, 'a changed start time of this race is taken over');
   assert.equal(calendar.getCalendar()[0].sessions.race, `${SEASON}-12-12T14:00:00.000Z`);
 });
+
+test('a page that lists only part of a weekend never replaces known times', async () => {
+  await calendar.refresh();
+  const before = calendar.getCalendar().find(race => race.slug === 'china').sessions;
+  const real = global.fetch;
+  global.fetch = async url => (String(url).endsWith('/china')
+    ? { ok: true, status: 200, text: async () => `<script type="application/ld+json">${JSON.stringify({ name: 'x', subEvent: [{ name: 'Race - Chinese Grand Prix', startDate: before.race }] })}</script>` }
+    : real(url));
+  try { await calendar.refresh(); } finally { global.fetch = real; }
+  assert.deepEqual(calendar.getCalendar().find(race => race.slug === 'china').sessions, before);
+});

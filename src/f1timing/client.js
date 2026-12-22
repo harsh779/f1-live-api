@@ -135,6 +135,15 @@ function decodeTopic(topic, data) {
   return topic.endsWith('.z') ? [topic.slice(0, -2), decompress(data)] : [topic, data];
 }
 
+let lastInvocation = 0;
+
+/** Ask for every topic. F1 answers with the complete current state. */
+function subscribe() {
+  sendFrame({ type: 1, invocationId: String(++lastInvocation), target: 'Subscribe', arguments: [TOPICS] });
+}
+
+state.on('session:changed', () => { if (state.connected) subscribe(); });
+
 function processFeedMessage(rawTopic, rawData) {
   const [topic, data] = decodeTopic(rawTopic, rawData);
   if (data != null) state.applyUpdate(topic, data);
@@ -152,9 +161,9 @@ function handleFrames(raw) {
           processFeedMessage(msg.arguments[0], msg.arguments[1]);
         }
         break;
-      case 3: // Completion of our Subscribe call: the full state of every topic
+      case 3: // Completion of our Subscribe call: the full state of every topic. Subscribe is the only call we make.
         if (msg.error) console.error('[F1] Subscribe failed:', msg.error);
-        if (msg.invocationId === '0' && msg.result && typeof msg.result === 'object') {
+        if (msg.result && typeof msg.result === 'object') {
           state.applySnapshot(Object.fromEntries(
             Object.entries(msg.result).map(([topic, data]) => decodeTopic(topic, data))
           ));
@@ -253,12 +262,7 @@ async function connect() {
       }
       console.log('[F1] Handshake complete');
 
-      sendFrame({
-        type:         1,
-        invocationId: '0',
-        target:       'Subscribe',
-        arguments:    [TOPICS],
-      });
+      subscribe();
       console.log(`[F1] Subscribed to ${TOPICS.length} topics`);
 
       state.connected = true;

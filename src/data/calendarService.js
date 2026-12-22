@@ -108,6 +108,11 @@ function parseRacePage(slug, html) {
     if (key && iso) sessions[key] = iso;
   }
   if (!sessions.race) return null;
+  // Every weekend has Qualifying, and a Sprint always has its own Qualifying.
+  // Picks lock on these times, so a page without them is not a schedule.
+  if (!sessions.qualifying || Boolean(sessions.sprint) !== Boolean(sessions.sprint_qualifying)) {
+    throw new Error('the page lists only part of the weekend');
+  }
 
   const place = event.location || {};
   return {
