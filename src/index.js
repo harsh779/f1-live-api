@@ -55,9 +55,9 @@ bootstrap().catch(e => {
 /** Save live state before the host stops the process, so a restart loses nothing. */
 async function shutdown(signal) {
   console.log(`[SHUTDOWN] ${signal}`);
-  f1client.stop();
+  const recorded = f1client.stop();
   server.close();
-  await Promise.race([state.persistNow({ final: true }), new Promise(resolve => setTimeout(resolve, 5000))]);
+  await Promise.race([Promise.all([state.persistNow({ final: true }), recorded]), new Promise(resolve => setTimeout(resolve, 5000))]);
   process.exit(0);
 }
 process.once('SIGTERM', () => shutdown('SIGTERM'));

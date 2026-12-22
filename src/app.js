@@ -17,6 +17,7 @@ const telemetryRouter = require('./routes/telemetry');
 const pitsRouter      = require('./routes/pits');
 const teamRadioRouter = require('./routes/teamRadio');
 const historyRouter   = require('./routes/history');
+const recordingsRouter = require('./routes/recordings');
 
 const app = express();
 app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
@@ -82,6 +83,8 @@ app.get('/', (_req, res) => {
       history:           'GET /history',
       history_year:      'GET /history/:year',
       history_session:   'GET /history/session?path=...&topic=TimingData',
+      recordings:        'GET /recordings',
+      recording:         'GET /recordings/:session',
       docs:              'GET /docs',
     },
   });
@@ -143,6 +146,8 @@ app.get('/docs', (_req, res) => {
       { method: 'GET', path: '/history',             description: 'List available seasons from F1 archive' },
       { method: 'GET', path: '/history/:year',       description: 'List meetings and sessions for a season' },
       { method: 'GET', path: '/history/session', description: 'Archived session data. Query: ?path=...&topic=TimingData' },
+      { method: 'GET', path: '/recordings',           description: 'Raw feed recordings of the newest sessions' },
+      { method: 'GET', path: '/recordings/:session',  description: 'One recording, gzipped lines of {at, frame}. Replay with tools/replay.js' },
     ],
   });
 });
@@ -160,6 +165,7 @@ app.use('/standings', standingsRouter);
 app.use('/telemetry',   telemetryRouter);
 app.use('/team-radio',  teamRadioRouter);
 app.use('/history',     historyRouter);
+app.use('/recordings',  recordingsRouter);
 
 // ── 404 ───────────────────────────────────────────────────────────────────────
 app.use((req, res) => {

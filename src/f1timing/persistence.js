@@ -28,6 +28,7 @@ function readResultFile(filename) {
 }
 
 const { createWriteQueue } = require('./writeQueue');
+const { createRecordingStore } = require('./recorder');
 
 // ── Turso client (optional - gracefully degraded if env vars absent) ──────────
 let _turso = null;
@@ -45,6 +46,8 @@ function getTurso() {
     return null;
   }
 }
+
+const recordings = createRecordingStore(getTurso);
 
 /** Ensure Turso tables exist. Called once at startup. */
 async function initTurso() {
@@ -65,6 +68,7 @@ async function initTurso() {
         value TEXT NOT NULL
       );
     `);
+    await recordings.init();
     console.log('[TURSO] Tables ready');
   } catch (e) {
     console.error('[TURSO] Init error:', e.message);
@@ -412,6 +416,7 @@ module.exports = {
   loadResult,
   loadResultsByType,
   saveLastState,
+  recordings,
   loadLastState,
   saveKV,
   flushWrites: writes.flush,
