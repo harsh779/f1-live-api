@@ -261,6 +261,7 @@ function buildSessionResult({ sessionInfo, timingData, timingAppData, timingStat
       meeting: sessionInfo.Meeting?.Name || null,
       circuit: sessionInfo.Meeting?.Circuit?.ShortName || null,
       session_name: sessionInfo.Name || null,
+      session_status: sessionInfo.SessionStatus || null,
       session_type: (sessionInfo.Name || '').includes('Sprint') ? 'Sprint ' + (sessionInfo.Type || '') : (sessionInfo.Type || null),
       date: sessionInfo.StartDate || null,
       total_laps: lapCount?.TotalLaps || null,

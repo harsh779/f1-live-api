@@ -24,16 +24,26 @@ function detailScore(result) {
   return fields + (result?.meta?.archive_path ? 1 : 0) + (result?.meta?.total_laps ? 1 : 0);
 }
 
+const FINAL_STATUSES = new Set(['Finalised', 'Ends']);
+
+/**
+ * Has F1 confirmed this result? Copies saved before the status was recorded
+ * carry none and are trusted, because they were all saved after their session.
+ */
+const isFinal = result => !result?.meta?.session_status || FINAL_STATUSES.has(result.meta.session_status);
+
 const outcome = result => JSON.stringify(classified(result)
   .map(r => [String(r.driver_number), r.position, Boolean(r.retired), Boolean(r.stopped)])
   .sort((a, b) => a[1] - b[1]));
 
 /**
- * True when candidate should replace existing. More classified drivers wins. At
+ * True when candidate should replace existing. A confirmed result always beats an
+ * unconfirmed one. Otherwise more classified drivers wins. At
  * equal size a changed outcome is a correction from F1 and wins; for the same
  * outcome the more detailed copy wins, and the candidate wins a tie.
  */
 function isBetterResult(candidate, existing) {
+  if (isUsableResult(existing) && isFinal(existing) !== isFinal(candidate)) return isFinal(candidate);
   const difference = classified(candidate).length - classified(existing).length;
   if (difference !== 0) return difference > 0;
   if (outcome(candidate) !== outcome(existing)) return true;
@@ -44,7 +54,8 @@ const savedAt = ({ data }) => Date.parse(data?.meta?.saved_at || data?.meta?.dat
 
 /** Rank stored copies: fullest classification, then detail, then newest. */
 function compareStored(a, b) {
-  return classified(b.data).length - classified(a.data).length
+  return isFinal(b.data) - isFinal(a.data)
+    || classified(b.data).length - classified(a.data).length
     || detailScore(b.data) - detailScore(a.data)
     || savedAt(b) - savedAt(a);
 }
@@ -61,4 +72,4 @@ function bestPerSession(entries) {
   return [...groups.values()].map(group => group.sort(compareStored)[0]);
 }
 
-module.exports = { normalizeName, isUsableResult, isBetterResult, bestPerSession, classifiedCount: r => classified(r).length };
+module.exports = { FINAL_STATUSES, isFinal, normalizeName, isUsableResult, isBetterResult, bestPerSession, classifiedCount: r => classified(r).length };

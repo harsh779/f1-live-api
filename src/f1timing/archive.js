@@ -2,9 +2,11 @@
  * Access to F1's static archive. Every archive request goes through here so
  * that a refusal is recorded once, reported on /status, and not hammered.
  */
+const http = require('http');
 const https = require('https');
+const { LIVE_ORIGIN } = require('../config/endpoints');
 
-const STATIC_BASE = 'https://livetiming.formula1.com/static';
+const STATIC_BASE = `${LIVE_ORIGIN}/static`;
 const BACKOFF_START_MS = 15 * 60 * 1000;
 const BACKOFF_MAX_MS   = 6 * 60 * 60 * 1000;
 
@@ -21,7 +23,7 @@ const refusals = new Map(); // caller -> { until, delay }
 
 function httpsGet(url, { headers = {}, timeout = 15000 } = {}) {
   return new Promise((resolve, reject) => {
-    const req = https.get(url, { headers, timeout }, res => {
+    const req = (url.startsWith('https:') ? https : http).get(url, { headers, timeout }, res => {
       const chunks = [];
       res.on('data', c => chunks.push(c));
       res.on('error', reject);

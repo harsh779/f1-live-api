@@ -5,9 +5,11 @@ const { SEASON } = require('../config/season');
 const { normalizeName: normalizeKey } = require('../f1timing/resultQuality');
 const state = require('../f1timing/state');
 
+const { SITE_ORIGIN } = require('../config/endpoints');
+
 const router = Router();
 
-const F1_RESULTS_BASE = `https://www.formula1.com/en/results/${SEASON}`;
+const F1_RESULTS_BASE = `${SITE_ORIGIN}/en/results/${SEASON}`;
 const CACHE_TTL = 5 * 60 * 1000;
 const standingsCache = new Map();
 

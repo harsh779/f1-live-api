@@ -4,7 +4,7 @@ const calendarService = require('../data/calendarService');
 const archive = require('./archive');
 const { saveSessionResult } = require('./persistence');
 const { sessionsForRace } = require('./raceResults');
-const { normalizeName } = require('./resultQuality');
+const { FINAL_STATUSES, isFinal, normalizeName } = require('./resultQuality');
 
 const REQUEST = { caller: 'backfill' };
 
@@ -16,6 +16,7 @@ const REQUIRED = new Set(['sessionInfo', 'timingData']);
 
 function isComplete(result) {
   return Boolean(result?.meta?.archive_path)
+    && isFinal(result)
     && result.meta.source !== 'ergast-backfill'
     && result.results.every(d => 'interval' in d && Array.isArray(d.sectors) && d.sectors.length === 3);
 }
@@ -61,7 +62,10 @@ async function runBackfill() {
       normalizeName(s.Name) === normalizeName(name) && calendarService.findRaceByDate(s.StartDate)?.slug === race.slug);
     if (!session?.Path) continue;
     try {
-      if (saveSessionResult(await fetchSession(session.Path)).saved) saved++;
+      const fetched = await fetchSession(session.Path);
+      // The archive can be read while a session is still running. Wait for F1 to confirm it.
+      if (!FINAL_STATUSES.has(fetched.sessionInfo.SessionStatus)) continue;
+      if (saveSessionResult(fetched).saved) saved++;
     } catch (e) {
       if (e instanceof archive.ArchiveUnavailableError) throw e;
       console.warn(`[BACKFILL] ${race.slug} ${name}:`, e.message);

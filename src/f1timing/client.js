@@ -1,10 +1,14 @@
+const http       = require('http');
 const https      = require('https');
 const net        = require('net');
 const WebSocket  = require('ws');
 const { decompress } = require('./decompress');
+const { LIVE_ORIGIN } = require('../config/endpoints');
 const state = require('./state');
 
-const BASE_URL   = 'livetiming.formula1.com';
+const ORIGIN     = new URL(LIVE_ORIGIN);
+const PORT       = Number(ORIGIN.port) || (ORIGIN.protocol === 'https:' ? 443 : 80);
+const transport  = ORIGIN.protocol === 'https:' ? https : http;
 const HUB_PATH   = '/signalrcore';
 const RECORD_SEP = '\x1e';
 
@@ -82,8 +86,8 @@ function parseCookies(rawHeaders) {
 async function negotiate() {
   const body = JSON.stringify({});
   const options = {
-    hostname: BASE_URL,
-    port:     443,
+    hostname: ORIGIN.hostname,
+    port:     PORT,
     path:     `${HUB_PATH}/negotiate?negotiateVersion=1`,
     method:   'POST',
     timeout:  15000,
@@ -95,12 +99,12 @@ async function negotiate() {
   };
 
   if (PROXY_URL) {
-    options.socket = await buildTunnel(BASE_URL, 443);
+    options.socket = await buildTunnel(ORIGIN.hostname, PORT);
     options.agent  = false;
   }
 
   return new Promise((resolve, reject) => {
-    const req = https.request(options, (res) => {
+    const req = transport.request(options, (res) => {
       let data = '';
       res.on('data', c => (data += c));
       res.on('end', () => {
@@ -192,7 +196,7 @@ async function connect() {
 
   const token   = negotiation.connectionToken || negotiation.connectionId;
   const cookies = negotiation._cookies;
-  const wsUrl   = `wss://${BASE_URL}${HUB_PATH}?id=${encodeURIComponent(token)}`;
+  const wsUrl   = `${ORIGIN.protocol === 'https:' ? 'wss' : 'ws'}://${ORIGIN.host}${HUB_PATH}?id=${encodeURIComponent(token)}`;
 
   // Forward AWSALB/AWSALBCORS sticky-session cookies from negotiate so the
   // WebSocket upgrade lands on the SAME backend instance that issued the
@@ -206,7 +210,7 @@ async function connect() {
   let wsOptions = { headers: wsHeaders };
   if (PROXY_URL) {
     try {
-      wsOptions.socket = await buildTunnel(BASE_URL, 443);
+      wsOptions.socket = await buildTunnel(ORIGIN.hostname, PORT);
     } catch (err) {
       console.error('[F1] Proxy tunnel failed:', err.message);
       scheduleReconnect();

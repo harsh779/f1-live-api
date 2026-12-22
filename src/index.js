@@ -29,8 +29,10 @@ async function bootstrap() {
   calendarService.hookSessionInfo(state);
   await calendarService.init();
 
+  // The feed connects before the slow page-by-page calendar refresh, so a restart
+  // in the middle of a session is back within seconds.
   f1client.start();
-  backfill();
+  refreshCalendar().then(backfill);
   setInterval(refreshCalendar, 15 * MINUTE);
   setInterval(backfill, 10 * MINUTE);
 }

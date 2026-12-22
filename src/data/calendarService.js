@@ -11,6 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const { SEASON } = require('../config/season');
+const { SITE_ORIGIN } = require('../config/endpoints');
 const { trackFor } = require('./tracks');
 const archive = require('../f1timing/archive');
 const { DATA_DIR, loadKV, saveKV, writeFileAtomic } = require('../f1timing/persistence');
@@ -18,7 +19,7 @@ const { normalizeName } = require('../f1timing/resultQuality');
 
 const cacheKey  = season => `calendar_${season}_dynamic`;
 const cacheFile = season => path.join(DATA_DIR, `${cacheKey(season)}.json`);
-const SEASON_URL = `https://www.formula1.com/en/racing/${SEASON}`;
+const SEASON_URL = `${SITE_ORIGIN}/en/racing/${SEASON}`;
 const MIN_RACES = 15;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -331,17 +332,13 @@ function refresh() {
   return refreshing;
 }
 
+/** Load the last-good calendar. Fast and local, so the live feed never waits for formula1.com. */
 async function init() {
   const cached = await readCache(SEASON);
   if (cached) {
     calendar = cached.races;
     lastRefresh = cached.refreshed;
     console.log(`[CAL] Loaded last-good calendar from ${cached.source}`);
-  }
-  try {
-    await refresh();
-  } catch (e) {
-    console.warn('[CAL] Initial refresh failed, using last-good calendar:', e.message);
   }
   return getCalendar();
 }
