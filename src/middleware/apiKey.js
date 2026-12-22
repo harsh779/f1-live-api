@@ -1,27 +1,34 @@
 /**
- * API key authentication middleware.
+ * API keys, from the comma separated API_KEYS environment variable.
+ * With none configured the API is open. Clients send a key in the x-api-key
+ * header or the api_key query parameter.
  *
- * Keys are loaded from API_KEYS env var (comma-separated).
- * If no keys are configured, auth is disabled (open access).
- * Clients pass key via `x-api-key` header or `?api_key=` query param.
+ * Identification and enforcement are separate steps so that the rate limiter
+ * can sit between them: it needs to know who is calling, and it must also slow
+ * down anyone guessing keys.
  */
-function apiKeyAuth(req, res, next) {
-  const raw = process.env.API_KEYS;
-  if (!raw) return next(); // no keys configured — open access
+const crypto = require('crypto');
 
-  const validKeys = new Set(raw.split(',').map(k => k.trim()).filter(Boolean));
-  if (validKeys.size === 0) return next();
+const configuredKeys = () => (process.env.API_KEYS || '').split(',').map(k => k.trim()).filter(Boolean);
+const digest = value => crypto.createHash('sha256').update(String(value)).digest();
 
-  const key = req.headers['x-api-key'] || req.query.api_key;
-  if (!key) {
-    return res.status(401).json({ error: 'API key required. Pass via x-api-key header or ?api_key= query param.' });
+function identifyApiKey(req, _res, next) {
+  const presented = req.headers['x-api-key'] || req.query.api_key;
+  req.apiKeyPresented = Boolean(presented);
+  if (presented) {
+    const candidate = digest(presented);
+    const match = configuredKeys().find(key => crypto.timingSafeEqual(digest(key), candidate));
+    if (match) req.apiClient = digest(match).toString('hex').slice(0, 16);
   }
-
-  if (!validKeys.has(key)) {
-    return res.status(403).json({ error: 'Invalid API key.' });
-  }
-
   next();
 }
 
-module.exports = apiKeyAuth;
+function requireApiKey(req, res, next) {
+  if (req.apiClient || configuredKeys().length === 0) return next();
+  if (!req.apiKeyPresented) {
+    return res.status(401).json({ error: 'API key required. Pass via x-api-key header or ?api_key= query param.' });
+  }
+  res.status(403).json({ error: 'Invalid API key.' });
+}
+
+module.exports = { identifyApiKey, requireApiKey };
