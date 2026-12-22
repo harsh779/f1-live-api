@@ -1,10 +1,14 @@
+const http       = require('http');
 const https      = require('https');
 const net        = require('net');
 const WebSocket  = require('ws');
 const { decompress } = require('./decompress');
+const { LIVE_ORIGIN } = require('../config/endpoints');
 const state = require('./state');
 
-const BASE_URL   = 'livetiming.formula1.com';
+const ORIGIN     = new URL(LIVE_ORIGIN);
+const PORT       = Number(ORIGIN.port) || (ORIGIN.protocol === 'https:' ? 443 : 80);
+const transport  = ORIGIN.protocol === 'https:' ? https : http;
 const HUB_PATH   = '/signalrcore';
 const RECORD_SEP = '\x1e';
 
@@ -82,10 +86,11 @@ function parseCookies(rawHeaders) {
 async function negotiate() {
   const body = JSON.stringify({});
   const options = {
-    hostname: BASE_URL,
-    port:     443,
+    hostname: ORIGIN.hostname,
+    port:     PORT,
     path:     `${HUB_PATH}/negotiate?negotiateVersion=1`,
     method:   'POST',
+    timeout:  15000,
     headers: {
       ...BASE_HEADERS,
       'Content-Type':   'application/json',
@@ -94,12 +99,12 @@ async function negotiate() {
   };
 
   if (PROXY_URL) {
-    options.socket = await buildTunnel(BASE_URL, 443);
+    options.socket = await buildTunnel(ORIGIN.hostname, PORT);
     options.agent  = false;
   }
 
   return new Promise((resolve, reject) => {
-    const req = https.request(options, (res) => {
+    const req = transport.request(options, (res) => {
       let data = '';
       res.on('data', c => (data += c));
       res.on('end', () => {
@@ -112,6 +117,7 @@ async function negotiate() {
       });
     });
     req.on('error', reject);
+    req.on('timeout', () => req.destroy(new Error('Negotiate timeout')));
     req.write(body);
     req.end();
   });
@@ -124,13 +130,23 @@ function sendFrame(data) {
   }
 }
 
-function processFeedMessage(topic, rawData) {
-  const isCompressed = topic.endsWith('.z');
-  const data = isCompressed ? decompress(rawData) : rawData;
-  if (data == null) return;
+/** Topics ending in .z are compressed. Returns [clean topic name, decoded data]. */
+function decodeTopic(topic, data) {
+  return topic.endsWith('.z') ? [topic.slice(0, -2), decompress(data)] : [topic, data];
+}
 
-  const cleanTopic = isCompressed ? topic.slice(0, -2) : topic;
-  state.applyUpdate(cleanTopic, data);
+let lastInvocation = 0;
+
+/** Ask for every topic. F1 answers with the complete current state. */
+function subscribe() {
+  sendFrame({ type: 1, invocationId: String(++lastInvocation), target: 'Subscribe', arguments: [TOPICS] });
+}
+
+state.on('snapshot:wanted', () => { if (state.connected) subscribe(); });
+
+function processFeedMessage(rawTopic, rawData) {
+  const [topic, data] = decodeTopic(rawTopic, rawData);
+  if (data != null) state.applyUpdate(topic, data);
 }
 
 function handleFrames(raw) {
@@ -145,17 +161,12 @@ function handleFrames(raw) {
           processFeedMessage(msg.arguments[0], msg.arguments[1]);
         }
         break;
-      case 3: // Completion — reply to our Subscribe call; carries the initial
-              // full-state snapshot for EVERY topic (DriverList, SessionInfo,
-              // TrackStatus, ExtrapolatedClock, etc). These are static/rarely
-              // re-broadcast, so without this the snapshot they only ever come
-              // here, not via type:1 deltas. Equivalent to classic SignalR's "R".
-        if (msg.invocationId === '0' && msg.result && typeof msg.result === 'object') {
-          Object.entries(msg.result).forEach(([topic, data]) => {
-            if (data && typeof data === 'object' && Object.keys(data).length > 0) {
-              processFeedMessage(topic, data);
-            }
-          });
+      case 3: // Completion of our Subscribe call: the full state of every topic. Subscribe is the only call we make.
+        if (msg.error) console.error('[F1] Subscribe failed:', msg.error);
+        if (msg.result && typeof msg.result === 'object') {
+          state.applySnapshot(Object.fromEntries(
+            Object.entries(msg.result).map(([topic, data]) => decodeTopic(topic, data))
+          ));
         }
         break;
       case 6: // Ping — reply with pong
@@ -194,7 +205,7 @@ async function connect() {
 
   const token   = negotiation.connectionToken || negotiation.connectionId;
   const cookies = negotiation._cookies;
-  const wsUrl   = `wss://${BASE_URL}${HUB_PATH}?id=${encodeURIComponent(token)}`;
+  const wsUrl   = `${ORIGIN.protocol === 'https:' ? 'wss' : 'ws'}://${ORIGIN.host}${HUB_PATH}?id=${encodeURIComponent(token)}`;
 
   // Forward AWSALB/AWSALBCORS sticky-session cookies from negotiate so the
   // WebSocket upgrade lands on the SAME backend instance that issued the
@@ -208,7 +219,7 @@ async function connect() {
   let wsOptions = { headers: wsHeaders };
   if (PROXY_URL) {
     try {
-      wsOptions.socket = await buildTunnel(BASE_URL, 443);
+      wsOptions.socket = await buildTunnel(ORIGIN.hostname, PORT);
     } catch (err) {
       console.error('[F1] Proxy tunnel failed:', err.message);
       scheduleReconnect();
@@ -251,12 +262,7 @@ async function connect() {
       }
       console.log('[F1] Handshake complete');
 
-      sendFrame({
-        type:         1,
-        invocationId: '0',
-        target:       'Subscribe',
-        arguments:    [TOPICS],
-      });
+      subscribe();
       console.log(`[F1] Subscribed to ${TOPICS.length} topics`);
 
       state.connected = true;
@@ -321,4 +327,4 @@ function stop() {
   state.connected = false;
 }
 
-module.exports = { start, stop };
+module.exports = { start, stop, handleFrames };

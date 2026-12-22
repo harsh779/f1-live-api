@@ -1,18 +1,20 @@
 {
   "name": "f1-live-api",
-  "version": "1.0.0",
-  "description": "F1 live session data API powered by OpenF1",
+  "version": "4.0.0",
+  "description": "F1 live timing, calendar and results API fed directly by F1's own live timing service",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "dev": "node --watch src/index.js"
+    "dev": "node --watch src/index.js",
+    "check": "find src test -name '*.js' -print0 | xargs -0 -n1 node --check",
+    "test": "npm run check && node --test test/*.test.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "dependencies": {
     "@libsql/client": "^0.14.0",

@@ -144,3 +144,37 @@ migration shipped. The migration didn't introduce it; it exposed it.
 given F1's CDN folder layout.
 
 **Commits:** de4b047 (fix), b6aeeb6 (merge)
+
+---
+
+## 2026-12-22 - A race is identified by season and slug
+
+**Decision:** use the formula1.com slug as the race's identity and match results to races by date.
+
+**Reason:** F1's meeting number, the calendar round and the race name all changed during 2026. Miami was round 4 in the calendar and meeting 6 in the archive, and Bahrain returned as round 16. The slug and the date did not change.
+
+**Alternatives considered:** F1's meeting number (needs the archive, which now refuses access), and the race name (F1's sources disagree on Barcelona, Spain and Brazil).
+
+---
+
+## 2026-12-22 - Stored results can only improve
+
+**Decision:** every write goes through one rule in `resultQuality.js`. More classified drivers wins. At equal size a changed order is a correction and wins. For the same order the more detailed copy wins.
+
+**Reason:** results come from the live feed, the archive and Turso in any order, and each can be partial. Guarding a single caller, as v3.6.1 did, left the other paths open.
+
+---
+
+## 2026-12-22 - The Subscribe reply is applied as one snapshot
+
+**Decision:** `state.applySnapshot()` replaces each topic and makes the archive decision once, after the last topic.
+
+**Reason:** the reply is F1's complete state. Feeding it through the update path appended message lists again on each reconnect, and it ended the session before its timing had been applied.
+
+---
+
+## 2026-12-22 - The archive refusal is reported, not worked around
+
+**Decision:** on HTTP 401 the API records the refusal, waits 15 minutes and doubles the wait up to 6 hours.
+
+**Reason:** access is F1's to give. Live capture with a durable copy is now the main source of results, and the archive only fills gaps.

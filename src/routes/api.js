@@ -1,5 +1,8 @@
 const { Router } = require('express');
 const state = require('../f1timing/state');
+const archive = require('../f1timing/archive');
+const { toList } = require('../f1timing/merge');
+const { SEASON } = require('../config/season');
 
 const router = Router();
 
@@ -7,13 +10,13 @@ const router = Router();
 // is still alive. Neither alone is sufficient:
 //   • SessionStatus alone fails because the socket stays connected and the
 //     status stays "Started"/"Finalised" long after data stops flowing.
-//   • Connection alone fails for the same reason — `connected` is true on an
+//   • Connection alone fails for the same reason - `connected` is true on an
 //     idle socket between sessions.
 // Phase is gated by LIVE_SESSION_STATUSES; feed-liveness by recent socket
 // activity of ANY kind (state._lastUpdate, which Heartbeat keeps fresh).
 // Using any-activity rather than timing-only is deliberate: timing pauses for
 // long stretches under red flags and between qualifying segments while the
-// session is still live, but Heartbeat keeps arriving — so the live board only
+// session is still live, but Heartbeat keeps arriving - so the live board only
 // blanks when the socket is genuinely silent (dropped/frozen), not on a stop.
 const LIVE_SESSION_STATUSES   = new Set(['Started', 'Aborted', 'Finished']);
 const FEED_SILENCE_TIMEOUT_MS = 5 * 60 * 1000;
@@ -41,7 +44,7 @@ function getStaleReason() {
   if (status === 'Inactive') {
     return name ? `${name} has not started yet` : 'Session has not started yet';
   }
-  // Active status but the socket has gone silent — the feed dropped or froze.
+  // Active status but the socket has gone silent - the feed dropped or froze.
   return name ? `Live timing feed for ${name} is stale` : 'Live timing feed is stale';
 }
 
@@ -69,11 +72,10 @@ function buildTimingView() {
         : {};
 
       // Current tyre stint
-      const stints    = app.Stints || [];
-      const stintsArr = Array.isArray(stints) ? stints : Object.values(stints);
+      const stintsArr = toList(app.Stints);
       const stint     = stintsArr[stintsArr.length - 1] || {};
 
-      const bestLap = stat.PersonalFastestLap?.Value || td.BestLapTime?.Value || null;
+      const bestLap = stat.PersonalBestLapTime?.Value || stat.PersonalFastestLap?.Value || td.BestLapTime?.Value || null;
 
       return {
         driver_number: num,
@@ -103,8 +105,7 @@ function buildTimingView() {
           const s  = td.Sectors?.[i]       || {};
           const bs = stat.BestSectors?.[i] || {};
           const usingFallback = !s.Value && !!bs.Value;
-          const segs = s.Segments || {};
-          const segArr = Array.isArray(segs) ? segs : Object.values(segs);
+          const segArr = toList(s.Segments);
           return {
             value:         s.Value || bs.Value || null,
             personal_best: usingFallback ? false : (s.PersonalFastest || false),
@@ -148,7 +149,7 @@ function buildTimingView() {
 
 // ── REST endpoints ────────────────────────────────────────────────────────────
 
-/** GET /status — connection state, session info, clock, flags */
+/** GET /status - connection state, session info, clock, flags */
 router.get('/status', (req, res) => {
   const staleReason = getStaleReason();
   res.json({
@@ -158,6 +159,8 @@ router.get('/status', (req, res) => {
     stale:        Boolean(staleReason),
     stale_reason: staleReason,
     connection:   state.connectionDiagnostics,
+    archive:      archive.getHealth(),
+    season:       SEASON,
     session:      state.sessionInfo,
     lap_count:    state.lapCount,
     clock:        state.extrapolatedClock,
@@ -166,7 +169,7 @@ router.get('/status', (req, res) => {
   });
 });
 
-/** GET /timing — full leaderboard, all 22 drivers */
+/** GET /timing - full leaderboard, all 22 drivers */
 router.get('/timing', (req, res) => {
   const staleReason = getStaleReason();
   res.json({
@@ -179,7 +182,7 @@ router.get('/timing', (req, res) => {
   });
 });
 
-/** GET /timing/:number — single driver */
+/** GET /timing/:number - single driver */
 router.get('/timing/:number', (req, res) => {
   const driver = buildTimingView().find(d => d.driver_number == req.params.number);
   if (!driver) return res.status(404).json({ error: 'Driver not found' });
@@ -191,7 +194,7 @@ router.get('/weather', (req, res) => {
   res.json(state.weatherData);
 });
 
-/** GET /track — flags and session state */
+/** GET /track - flags and session state */
 router.get('/track', (req, res) => {
   res.json({
     status:  state.trackStatus,
@@ -199,14 +202,12 @@ router.get('/track', (req, res) => {
   });
 });
 
-/** GET /race-control — race director messages, newest first */
+/** GET /race-control - race director messages, newest first */
 router.get('/race-control', (req, res) => {
-  const msgs = state.raceControl?.Messages || [];
-  const arr  = Array.isArray(msgs) ? msgs : Object.values(msgs);
-  res.json(arr.slice().reverse());
+  res.json(toList(state.raceControl?.Messages).reverse());
 });
 
-/** GET /drivers — full driver list */
+/** GET /drivers - full driver list */
 router.get('/drivers', (req, res) => {
   const drivers = state.driverList || {};
   res.json(
@@ -224,7 +225,7 @@ router.get('/drivers', (req, res) => {
   );
 });
 
-/** GET /car/:number — telemetry for one driver */
+/** GET /car/:number - telemetry for one driver */
 router.get('/car/:number', (req, res) => {
   const driver = buildTimingView().find(d => d.driver_number == req.params.number);
   if (!driver) return res.status(404).json({ error: 'Driver not found' });
@@ -235,7 +236,7 @@ router.get('/car/:number', (req, res) => {
   });
 });
 
-/** GET /snapshot — raw dump of all 15 F1 timing topics */
+/** GET /snapshot - raw dump of all 15 F1 timing topics */
 router.get('/snapshot', (req, res) => {
   res.json(state.snapshot());
 });

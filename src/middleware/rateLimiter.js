@@ -1,20 +1,43 @@
-const rateLimit = require('express-rate-limit');
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 
-// Tiered rate limits
-const globalLimiter = rateLimit({
-  windowMs: 60 * 1000,     // 1 minute
-  max: 100,                // 100 requests per minute per IP
-  standardHeaders: true,   // RateLimit-* headers
-  legacyHeaders: false,
-  message: { error: 'Too many requests — limit is 100/min. Use an API key for higher limits.' },
-});
+const ANONYMOUS_LIMIT     = 100;
+const ANONYMOUS_SSE_LIMIT = 10;
 
-const sseLimiter = rateLimit({
+function keyLimit() {
+  const value = Number(process.env.API_KEY_RATE_LIMIT);
+  return Number.isInteger(value) && value > 0 ? value : 1200;
+}
+
+/**
+ * A caller with a valid key is counted by key. Everyone else is counted by
+ * address. One app server speaks for all of its players, so it needs its own
+ * allowance and not the one meant for a single visitor.
+ */
+const common = {
   windowMs: 60 * 1000,
-  max: 10,                 // 10 SSE connections per minute per IP
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: 'Too many stream connections — limit is 10/min.' },
+  keyGenerator: req => (req.apiClient ? `key:${req.apiClient}` : ipKeyGenerator(req.ip)),
+};
+
+const createGlobalLimiter = () => rateLimit({
+  ...common,
+  limit: req => (req.apiClient ? keyLimit() : ANONYMOUS_LIMIT),
+  message: { error: `Too many requests. The limit is ${ANONYMOUS_LIMIT} per minute. Use an API key for a higher limit.` },
 });
 
-module.exports = { globalLimiter, sseLimiter };
+const createSseLimiter = () => rateLimit({
+  ...common,
+  limit: req => (req.apiClient ? Math.ceil(keyLimit() / 4) : ANONYMOUS_SSE_LIMIT),
+  message: { error: `Too many stream connections. The limit is ${ANONYMOUS_SSE_LIMIT} per minute.` },
+});
+
+/** Turns TRUST_PROXY into an Express "trust proxy" value: a hop count, true/false, or addresses. */
+function parseTrustProxy(raw) {
+  if (raw === undefined || raw === '') return false;
+  if (/^\d+$/.test(raw)) return Number(raw);
+  if (raw === 'true' || raw === 'false') return raw === 'true';
+  return raw;
+}
+
+module.exports = { createGlobalLimiter, createSseLimiter, parseTrustProxy };

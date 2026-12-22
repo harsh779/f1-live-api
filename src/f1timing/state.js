@@ -1,21 +1,48 @@
 const { EventEmitter } = require('events');
 const { deepMerge }    = require('./merge');
+const { orderKey, hasFewerLaps } = require('./resultQuality');
 const persistence      = require('./persistence');
+
+/** Which state field holds each feed topic. */
+const TOPIC_FIELDS = {
+  SessionInfo:         'sessionInfo',
+  SessionData:         'sessionData',
+  DriverList:          'driverList',
+  TimingData:          'timingData',
+  TimingAppData:       'timingAppData',
+  TimingStats:         'timingStats',
+  CarData:             'carData',
+  Position:            'position',
+  WeatherData:         'weatherData',
+  TrackStatus:         'trackStatus',
+  LapCount:            'lapCount',
+  ExtrapolatedClock:   'extrapolatedClock',
+  TopThree:            'topThree',
+  Heartbeat:           'heartbeat',
+  TeamRadio:           'teamRadio',
+  RaceControlMessages: 'raceControl',
+};
+
+/** Topics that carry a complete sample every time instead of a difference. */
+const REPLACED_TOPICS = new Set(['Heartbeat', 'CarData', 'Position']);
+
+/** Topics that can complete a finished session's classification. */
+const ARCHIVE_TOPICS = new Set(['SessionInfo', 'TimingData']);
+
+const SNAPSHOT_DELAY_MS = 5000;
 
 class F1State extends EventEmitter {
   constructor() {
     super();
     this.setMaxListeners(200);
-    this._savedStatus = null; // how far the current session has been archived
     this.reset();
-    this._loadPersistedState();
   }
 
   reset() {
     // Connection + driver identity: persist across sessions within a connection.
     // driverList in particular is NOT re-sent by F1 between sessions of the same
     // weekend unless the socket re-subscribes, so it must not be cleared on a
-    // session change — only on a full reset.
+    // session change - only on a full reset.
     this.connected         = false;
     this.sessionInfo       = {};
     this.driverList        = {};
@@ -79,8 +106,12 @@ class F1State extends EventEmitter {
     };
   }
 
-  /** On startup, restore the last known state so data survives restarts. */
-  _loadPersistedState() {
+  /**
+   * Restore the last known state so data survives restarts. Called by the
+   * startup sequence after Turso rehydration, never as a side effect of loading
+   * this module: at require time the rehydrated file does not exist yet.
+   */
+  restore() {
     const saved = persistence.loadLastState();
     if (!saved) return;
     this.sessionInfo       = saved.session       || {};
@@ -100,135 +131,117 @@ class F1State extends EventEmitter {
     console.log('[F1] Restored persisted state from disk');
   }
 
+  /**
+   * Apply one differential update from the live feed.
+   */
   applyUpdate(topic, data) {
-    const ts = new Date().toISOString();
-    this._lastUpdate = ts;
-
-    switch (topic) {
-      case 'SessionInfo': {
-        // A changed SessionInfo.Key means F1 rolled to a different session
-        // (e.g. Practice 2 → Practice 3, or Qualifying → Race). Drop the prior
-        // session's timing BEFORE merging the new info, otherwise its stale
-        // leaderboard bleeds into the new session until every field happens to
-        // be overwritten by a delta — which is the root cause of "live data is
-        // all wrong, but the finished result is correct".
-        const incomingKey = data?.Key;
-        const currentKey  = this.sessionInfo?.Key;
-        if (incomingKey != null && currentKey != null && incomingKey !== currentKey) {
-          this._resetSessionScopedState();
-          this._savedStatus = null;
-        }
-        this.sessionInfo = deepMerge(this.sessionInfo, data);
-
-        // Archive the session as it ends. Save on 'Finished' (provisional, so a
-        // result exists the instant the session ends — before the live board
-        // stops being served) and again on 'Finalised'/'Ends' (steward-confirmed)
-        // to overwrite. The data is captured synchronously NOW: a later session
-        // change resets these fields, so a deferred save reading this.* directly
-        // would persist an empty classification.
-        const status  = this.sessionInfo.SessionStatus;
-        const isFinal = status === 'Finalised' || status === 'Ends';
-        if (isFinal && this._savedStatus !== 'final') {
-          this._savedStatus = 'final';
-          const snap = this._captureSessionSnapshot();
-          setImmediate(() => this._saveSession(snap));
-        } else if (status === 'Finished' && this._savedStatus == null) {
-          this._savedStatus = 'provisional';
-          const snap = this._captureSessionSnapshot();
-          setImmediate(() => this._saveSession(snap));
-        }
-        break;
-      }
-      case 'SessionData':       this.sessionData       = deepMerge(this.sessionData, data); break;
-      case 'DriverList':        this.driverList        = deepMerge(this.driverList, data); break;
-      case 'TimingData':        this.timingData        = deepMerge(this.timingData, data); break;
-      case 'TimingAppData':     this.timingAppData     = deepMerge(this.timingAppData, data); break;
-      case 'TimingStats':       this.timingStats       = deepMerge(this.timingStats, data); break;
-      case 'CarData':
-      case 'CarData.z':         this.carData           = deepMerge(this.carData, data); break;
-      case 'Position':
-      case 'Position.z':        this.position          = deepMerge(this.position, data); break;
-      case 'WeatherData':       this.weatherData       = deepMerge(this.weatherData, data); break;
-      case 'TrackStatus':       this.trackStatus       = deepMerge(this.trackStatus, data); break;
-      case 'LapCount':          this.lapCount          = deepMerge(this.lapCount, data); break;
-      case 'ExtrapolatedClock': this.extrapolatedClock = deepMerge(this.extrapolatedClock, data); break;
-      case 'TopThree':          this.topThree          = deepMerge(this.topThree, data); break;
-      case 'Heartbeat':         this.heartbeat         = data; break;
-      case 'TeamRadio':
-        if (data?.Captures) {
-          const existing = this.teamRadio.Captures || [];
-          const patch    = data.Captures;
-          if (Array.isArray(patch)) {
-            this.teamRadio.Captures = [...existing, ...patch];
-          } else {
-            Object.values(patch).forEach(cap => existing.push(cap));
-            this.teamRadio.Captures = existing;
-          }
-        }
-        break;
-      case 'RaceControlMessages':
-        if (data?.Messages) {
-          const existing = this.raceControl.Messages || [];
-          const patch    = data.Messages;
-          if (Array.isArray(patch)) {
-            this.raceControl.Messages = [...existing, ...patch];
-          } else {
-            Object.values(patch).forEach(msg => existing.push(msg));
-            this.raceControl.Messages = existing;
-          }
-        }
-        break;
-      default: break;
+    const field = TOPIC_FIELDS[topic];
+    if (field) {
+      if (topic === 'SessionInfo') this._resetIfNewSession(data);
+      this[field] = REPLACED_TOPICS.has(topic) ? data : deepMerge(this[field], data);
     }
-
-    // Persist state to disk every 30 seconds (debounced)
-    this._schedulePersist();
-
-    this.emit('update', { topic, data, timestamp: ts });
-    this.emit(`topic:${topic}`, { data, timestamp: ts });
+    this._announce(topic, data);
+    if (ARCHIVE_TOPICS.has(topic)) this._archiveIfFinished();
   }
 
   /**
-   * Snapshot the references needed to persist a session result. Capturing them
-   * synchronously (instead of reading this.* inside a deferred save) means a
-   * session change that resets the live state cannot blank the archived result:
-   * applyUpdate / _resetSessionScopedState reassign these fields to new objects
-   * (deepMerge never mutates in place), leaving the captured ones intact.
+   * Apply the full state F1 sends in reply to Subscribe, on every (re)connect.
+   *
+   * Each topic is the complete current value, so it replaces what we hold.
+   * Merging or appending it would duplicate race control and radio messages.
+   * SessionInfo goes first because a new session clears the old timing. The
+   * archive decision waits for the last topic, because deciding on SessionInfo
+   * alone would archive a finished session before its timing had been applied.
    */
-  _captureSessionSnapshot() {
-    return {
-      sessionInfo:   this.sessionInfo,
-      timingData:    this.timingData,
-      timingAppData: this.timingAppData,
-      timingStats:   this.timingStats,
-      weatherData:   this.weatherData,
-      lapCount:      this.lapCount,
-      driverList:    this.driverList,
-    };
+  applySnapshot(topics) {
+    const present = Object.entries(topics || {})
+      .filter(([, data]) => data && typeof data === 'object' && Object.keys(data).length > 0)
+      .sort(([a], [b]) => (b === 'SessionInfo') - (a === 'SessionInfo'));
+
+    for (const [topic, data] of present) {
+      const field = TOPIC_FIELDS[topic];
+      if (!field) continue;
+      if (topic === 'SessionInfo') this._resetIfNewSession(data, { complete: true });
+      this[field] = data;
+    }
+    for (const [topic, data] of present) this._announce(topic, data);
+    this._archiveIfFinished({ complete: true });
   }
 
-  _saveSession(snap) {
-    const s = snap || this._captureSessionSnapshot();
-    const filename = persistence.saveSessionResult(
-      s.sessionInfo,
-      s.timingData,
-      s.timingAppData,
-      s.timingStats,
-      s.weatherData,
-      s.lapCount,
-      s.driverList,
-    );
-    if (filename) {
-      this.emit('session:saved', { filename, session: s.sessionInfo });
+  /** A changed SessionInfo.Key means F1 rolled to a different session. */
+  _resetIfNewSession(info, { complete = false } = {}) {
+    const incoming = info?.Key;
+    const current  = this.sessionInfo?.Key;
+    if (incoming != null && current != null && incoming !== current) {
+      this._resetSessionScopedState();
+      this._savedStatus = null;
+      this._savedLines = null;
+      // Timing for the new session may have arrived before this message and was just
+      // cleared with the old session's. Only a full snapshot can bring it back.
+      if (!complete) this.emit('snapshot:wanted');
     }
+  }
+
+  _announce(topic, data) {
+    const timestamp = new Date().toISOString();
+    this._lastUpdate = timestamp;
+    this._schedulePersist();
+    this.emit('update', { topic, data, timestamp });
+    this.emit(`topic:${topic}`, { data, timestamp });
+  }
+
+  /**
+   * Archive the session once it is over: on 'Finished' (provisional) and again
+   * on 'Finalised'/'Ends' (steward confirmed). A session with no classification
+   * yet is left unarchived, so the next timing update tries again.
+   *
+   * After the final copy F1 may still correct the order, for example for a penalty.
+   * Single updates cannot prove that, because the first timing of the next session
+   * can arrive before its SessionInfo. So a change only asks F1 for a complete
+   * snapshot, and only a snapshot that still shows this session is stored.
+   */
+  _archiveIfFinished({ complete = false } = {}) {
+    const status = this.sessionInfo?.SessionStatus;
+    const stage  = status === 'Finalised' || status === 'Ends' ? 'final'
+      : status === 'Finished' ? 'provisional' : null;
+    if (!stage) return;
+    const lines = this.timingData?.Lines;
+    if (this._savedStatus === 'final') {
+      if (orderKey(lines) === orderKey(this._savedLines)) return;
+      if (!complete) return this._requestSnapshot();
+      if (hasFewerLaps(lines, this._savedLines)) return;
+      console.log('[F1] F1 corrected the classification after the session');
+    } else if (this._savedStatus === stage) {
+      return;
+    }
+
+    const { filename } = persistence.saveSessionResult(this);
+    if (!filename) return;
+    this._savedStatus = stage;
+    this._savedLines = lines;
+    this.emit('session:saved', { filename, session: this.sessionInfo });
+  }
+
+  _requestSnapshot() {
+    if (this._snapshotTimer) return;
+    this._snapshotTimer = setTimeout(() => {
+      this._snapshotTimer = null;
+      this.emit('snapshot:wanted');
+    }, SNAPSHOT_DELAY_MS);
+    this._snapshotTimer.unref();
   }
 
   _schedulePersist() {
     if (this._persistTimer) return;
-    this._persistTimer = setTimeout(() => {
-      this._persistTimer = null;
-      persistence.saveLastState(this.snapshot());
-    }, 30000); // debounce: write at most every 30s
+    this._persistTimer = setTimeout(() => this.persistNow(), 30000); // at most every 30s
+    this._persistTimer.unref();
+  }
+
+  /** Write the current state immediately. Used by the timer and at shutdown. */
+  persistNow() {
+    clearTimeout(this._persistTimer);
+    this._persistTimer = null;
+    return persistence.saveLastState(this.snapshot());
   }
 
   snapshot() {

@@ -1,22 +1,17 @@
 const { Router } = require('express');
 const { loadResultsByType } = require('../f1timing/persistence');
-const { RACE_POINTS, SPRINT_POINTS, FASTEST_LAP_POINT } = require('../data/calendar');
+const { RACE_POINTS, SPRINT_POINTS } = require('../data/points');
+const { SEASON } = require('../config/season');
+const { normalizeName: normalizeKey } = require('../f1timing/resultQuality');
 const state = require('../f1timing/state');
+
+const { SITE_ORIGIN } = require('../config/endpoints');
 
 const router = Router();
 
-const SEASON = 2026;
-const F1_RESULTS_BASE = `https://www.formula1.com/en/results/${SEASON}`;
+const F1_RESULTS_BASE = `${SITE_ORIGIN}/en/results/${SEASON}`;
 const CACHE_TTL = 5 * 60 * 1000;
 const standingsCache = new Map();
-
-function normalizeKey(value) {
-  return String(value || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, '');
-}
 
 function decodeHtml(value) {
   return String(value || '')
@@ -192,7 +187,7 @@ function calculateLocalFallbackDriverStandings() {
   const points = {};
   const { drivers: raceDriverStats } = getRaceStats();
 
-  const processResults = (results, pointsTable, isSprint = false) => {
+  const processResults = (results, pointsTable) => {
     results.forEach(result => {
       (result.results || []).forEach(entry => {
         const num = entry.driver_number;
@@ -201,17 +196,14 @@ function calculateLocalFallbackDriverStandings() {
         const pos = parseInt(entry.position, 10);
         if (!pos) return;
 
-        let pts = pointsTable[pos - 1] || 0;
-        if (!isSprint && result.fastest_lap?.driver_number === num && pos <= 10) {
-          pts += FASTEST_LAP_POINT;
-        }
+        const pts = pointsTable[pos - 1] || 0;
         points[num] = (points[num] || 0) + pts;
       });
     });
   };
 
-  processResults(loadResultsByType('Race'), RACE_POINTS, false);
-  processResults(loadResultsByType('Sprint'), SPRINT_POINTS, true);
+  processResults(loadResultsByType('Race'), RACE_POINTS);
+  processResults(loadResultsByType('Sprint'), SPRINT_POINTS);
 
   const { infoByNumber } = getDriverInfoFromState();
   const allNums = new Set([...Object.keys(points), ...Object.keys(infoByNumber)]);
@@ -242,7 +234,7 @@ function calculateLocalFallbackConstructorStandings() {
   const points = {};
   const { constructors: raceConstructorStats } = getRaceStats();
 
-  const processResults = (results, pointsTable, isSprint = false) => {
+  const processResults = (results, pointsTable) => {
     results.forEach(result => {
       (result.results || []).forEach(entry => {
         const num = entry.driver_number;
@@ -254,17 +246,14 @@ function calculateLocalFallbackConstructorStandings() {
         const team = result.drivers?.[num]?.team || state.driverList?.[num]?.TeamName || null;
         if (!team) return;
 
-        let pts = pointsTable[pos - 1] || 0;
-        if (!isSprint && result.fastest_lap?.driver_number === num && pos <= 10) {
-          pts += FASTEST_LAP_POINT;
-        }
+        const pts = pointsTable[pos - 1] || 0;
         points[team] = (points[team] || 0) + pts;
       });
     });
   };
 
-  processResults(loadResultsByType('Race'), RACE_POINTS, false);
-  processResults(loadResultsByType('Sprint'), SPRINT_POINTS, true);
+  processResults(loadResultsByType('Race'), RACE_POINTS);
+  processResults(loadResultsByType('Sprint'), SPRINT_POINTS);
 
   Object.values(state.driverList || {}).forEach(driver => {
     if (driver.TeamName && !(driver.TeamName in points)) points[driver.TeamName] = 0;
@@ -358,3 +347,5 @@ router.get('/constructors', async (req, res) => {
 });
 
 module.exports = router;
+module.exports.calculateLocalFallbackDriverStandings = calculateLocalFallbackDriverStandings;
+module.exports.calculateLocalFallbackConstructorStandings = calculateLocalFallbackConstructorStandings;
