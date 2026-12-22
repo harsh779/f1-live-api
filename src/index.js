@@ -42,7 +42,8 @@ async function bootstrap() {
   setInterval(backfill, 10 * MINUTE);
 }
 
-const server = app.listen(PORT, () => {
+// HOST limits who can connect, for example 127.0.0.1 when the app runs this service itself.
+const server = app.listen(...[PORT, process.env.HOST].filter(Boolean), () => {
   console.log(`F1 Live Timing API for season ${SEASON} running on http://localhost:${PORT}`);
 });
 
