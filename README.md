@@ -11,7 +11,7 @@ A self-sufficient Formula 1 live data API that connects **directly** to F1's own
 The API connects to F1's SignalR WebSocket at `livetiming.formula1.com`, subscribes to 16 live topics, and deep-merges the differential patches into a running in-memory state. Compressed topics (`CarData.z`, `Position.z`) are decompressed on receipt using zlib.
 
 **Resilience:**
-- State is persisted to disk every 30 seconds (debounced) and fully restored on restart — no data loss across deploys
+- State is persisted to disk every 30 seconds (and to Turso every five minutes and at shutdown) and fully restored on restart — no data loss across deploys
 - WebSocket reconnects automatically with exponential backoff (2s initial, 30s max)
 - Session results are saved automatically when the feed signals `Finalised`, with duplicate-save prevention
 - CORS enabled — accepts requests from any origin

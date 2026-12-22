@@ -238,10 +238,10 @@ class F1State extends EventEmitter {
   }
 
   /** Write the current state immediately. Used by the timer and at shutdown. */
-  persistNow() {
+  persistNow(options) {
     clearTimeout(this._persistTimer);
     this._persistTimer = null;
-    return persistence.saveLastState(this.snapshot());
+    return persistence.saveLastState(this.snapshot(), options);
   }
 
   snapshot() {
