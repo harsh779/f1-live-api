@@ -74,6 +74,23 @@ const BASE_HEADERS = {
 
 const recorder = createRecorder({ state, store: recordings });
 let recorderTimer  = null;
+/**
+ * A connection can stay open and still be dead. F1 says something at least every 16 seconds, even
+ * between sessions (measured on 22 December 2026), and several times a second during one.
+ */
+const LIMITS = {
+  silentMs: 40_000,       // between sessions: two missed pings
+  liveSilentMs: 12_000,   // during a session
+  timingSilentMs: 45_000, // other topics arrive, but no timing
+  checkMs: 2000,
+  handshakeMs: 10_000,    // opening the connection
+  firstRetryMs: 2000,
+};
+let limits         = LIMITS;
+let watchdog       = null;
+// Monotonic, so that a corrected system clock cannot trigger or hide anything.
+let lastMessageAt  = 0;
+let lastTimingAt   = 0;
 let ws             = null;
 let reconnectTimer = null;
 let reconnectDelay = 2000;
@@ -150,6 +167,7 @@ state.on('snapshot:wanted', () => { if (state.connected) subscribe(); });
 
 function processFeedMessage(rawTopic, rawData) {
   const [topic, data] = decodeTopic(rawTopic, rawData);
+  if (topic === 'TimingData') lastTimingAt = performance.now();
   if (data != null) state.applyUpdate(topic, data);
 }
 
@@ -181,6 +199,27 @@ function handleFrames(raw) {
         console.warn('[F1] Server requested close');
         break;
     }
+  }
+}
+
+// ── Watchdog ─────────────────────────────────────────────────────────────────
+function watch() {
+  if (!ws) return;
+  const now = performance.now();
+  const status = state.sessionInfo?.SessionStatus;
+  const live = state.connected && (status === 'Started' || status === 'Aborted');
+  const silent = now - lastMessageAt;
+  if (silent > (live ? limits.liveSilentMs : limits.silentMs)) {
+    console.warn(`[F1] Nothing received for ${Math.round(silent / 1000)} s. Connecting again.`);
+    reconnectDelay = limits.firstRetryMs;
+    ws.terminate(); // its close event starts the next attempt
+    return;
+  }
+  // Cars can stand still during a stoppage, so a missing lap is only certain in a complete state. Asking costs nothing.
+  if (state.connected && status === 'Started' && now - lastTimingAt > limits.timingSilentMs) {
+    console.warn('[F1] No timing for a while. Asking for the complete state.');
+    lastTimingAt = now;
+    subscribe();
   }
 }
 
@@ -221,7 +260,7 @@ async function connect() {
     ...(cookies ? { Cookie: cookies } : {}),
   };
 
-  let wsOptions = { headers: wsHeaders };
+  let wsOptions = { headers: wsHeaders, handshakeTimeout: limits.handshakeMs };
   if (PROXY_URL) {
     try {
       wsOptions.socket = await buildTunnel(ORIGIN.hostname, PORT);
@@ -231,13 +270,14 @@ async function connect() {
       return;
     }
   }
+  if (stopped) return;
   ws = new WebSocket(wsUrl, wsOptions);
+  lastMessageAt = performance.now();
 
   let handshakeDone = false;
 
   ws.on('open', () => {
     console.log('[F1] WebSocket connected');
-    reconnectDelay = 2000;
     state.markConnectionPhase('websocket_connected', {
       last_connected_at: new Date().toISOString(),
       last_error: null,
@@ -249,6 +289,7 @@ async function connect() {
   });
 
   ws.on('message', (data) => {
+    lastMessageAt = performance.now();
     const raw = data.toString();
 
     if (!handshakeDone) {
@@ -270,6 +311,9 @@ async function connect() {
       subscribe();
       console.log(`[F1] Subscribed to ${TOPICS.length} topics`);
 
+      // Only a working feed resets the waiting time, not a connection that opens and dies.
+      reconnectDelay = limits.firstRetryMs;
+      lastTimingAt = performance.now();
       state.connected = true;
       state.emit('connected');
 
@@ -318,9 +362,12 @@ function scheduleReconnect() {
   }, reconnectDelay);
 }
 
-function start() {
+function start(options = {}) {
+  limits = { ...LIMITS, ...options };
+  reconnectDelay = limits.firstRetryMs;
   if (PROXY_URL) console.log(`[F1] Proxy enabled: ${PROXY_URL.hostname}:${PROXY_URL.port}`);
   stopped = false;
+  watchdog = setInterval(watch, limits.checkMs);
   recorderTimer = setInterval(() => recorder.tick().catch(error => console.warn('[RECORDER]', error.message)), 5000);
   connect();
 }
@@ -329,6 +376,7 @@ function start() {
 function stop() {
   stopped = true;
   clearInterval(recorderTimer);
+  clearInterval(watchdog);
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   if (pingTimer)      { clearInterval(pingTimer);     pingTimer = null; }
   if (ws)             { ws.terminate(); ws = null; }

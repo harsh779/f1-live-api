@@ -190,3 +190,9 @@ given F1's CDN folder layout.
 **Alternatives considered:** a separate paid service, a computer at home, and proxies. F1 refused every proxy tested.
 
 **Consequence:** a change here reaches players only when the app's `package.json` points to the new commit.
+
+## 2026-12-22: Treat silence as a broken connection
+
+**Decision:** a watchdog replaces a connection after 12 seconds without any message in a session, and after 40 seconds otherwise.
+**Reason:** a lost network path does not always close a connection. The old code then waited forever, and the board stood still. With no session on, F1 sent a message every 15 to 16 seconds in a measurement of 100 seconds.
+**Alternatives considered:** relying on our own pings (they succeed until the operating system gives up, which can take many minutes), and reconnecting on a schedule (it would interrupt a healthy feed).
