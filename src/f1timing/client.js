@@ -86,6 +86,7 @@ async function negotiate() {
     port:     443,
     path:     `${HUB_PATH}/negotiate?negotiateVersion=1`,
     method:   'POST',
+    timeout:  15000,
     headers: {
       ...BASE_HEADERS,
       'Content-Type':   'application/json',
@@ -112,6 +113,7 @@ async function negotiate() {
       });
     });
     req.on('error', reject);
+    req.on('timeout', () => req.destroy(new Error('Negotiate timeout')));
     req.write(body);
     req.end();
   });
@@ -124,13 +126,14 @@ function sendFrame(data) {
   }
 }
 
-function processFeedMessage(topic, rawData) {
-  const isCompressed = topic.endsWith('.z');
-  const data = isCompressed ? decompress(rawData) : rawData;
-  if (data == null) return;
+/** Topics ending in .z are compressed. Returns [clean topic name, decoded data]. */
+function decodeTopic(topic, data) {
+  return topic.endsWith('.z') ? [topic.slice(0, -2), decompress(data)] : [topic, data];
+}
 
-  const cleanTopic = isCompressed ? topic.slice(0, -2) : topic;
-  state.applyUpdate(cleanTopic, data);
+function processFeedMessage(rawTopic, rawData) {
+  const [topic, data] = decodeTopic(rawTopic, rawData);
+  if (data != null) state.applyUpdate(topic, data);
 }
 
 function handleFrames(raw) {
@@ -145,17 +148,12 @@ function handleFrames(raw) {
           processFeedMessage(msg.arguments[0], msg.arguments[1]);
         }
         break;
-      case 3: // Completion — reply to our Subscribe call; carries the initial
-              // full-state snapshot for EVERY topic (DriverList, SessionInfo,
-              // TrackStatus, ExtrapolatedClock, etc). These are static/rarely
-              // re-broadcast, so without this the snapshot they only ever come
-              // here, not via type:1 deltas. Equivalent to classic SignalR's "R".
+      case 3: // Completion of our Subscribe call: the full state of every topic
+        if (msg.error) console.error('[F1] Subscribe failed:', msg.error);
         if (msg.invocationId === '0' && msg.result && typeof msg.result === 'object') {
-          Object.entries(msg.result).forEach(([topic, data]) => {
-            if (data && typeof data === 'object' && Object.keys(data).length > 0) {
-              processFeedMessage(topic, data);
-            }
-          });
+          state.applySnapshot(Object.fromEntries(
+            Object.entries(msg.result).map(([topic, data]) => decodeTopic(topic, data))
+          ));
         }
         break;
       case 6: // Ping — reply with pong
@@ -321,4 +319,4 @@ function stop() {
   state.connected = false;
 }
 
-module.exports = { start, stop };
+module.exports = { start, stop, handleFrames };
