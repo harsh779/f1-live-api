@@ -2,7 +2,7 @@
 
 A self-sufficient Formula 1 live data API that connects **directly** to F1's own live timing infrastructure — no third-party data providers, no OpenF1, no Ergast. Every data point originates from the same feed that powers the official F1 app.
 
-**Live instance:** `https://f1-live-api.onrender.com`
+**In production** this service runs inside the [league app](https://github.com/harsh779/f1-predictor-league), on an internal address. It has no public instance. The examples below use a local one: `npm ci && npm start`.
 
 ---
 
@@ -97,10 +97,10 @@ Pass your key with every request using either method:
 
 ```bash
 # Header
-curl -H "x-api-key: YOUR_KEY" https://f1-live-api.onrender.com/timing
+curl -H "x-api-key: YOUR_KEY" http://localhost:3000/timing
 
 # Query parameter
-curl https://f1-live-api.onrender.com/timing?api_key=YOUR_KEY
+curl http://localhost:3000/timing?api_key=YOUR_KEY
 ```
 
 | Status | Meaning |
@@ -135,9 +135,9 @@ An app server that speaks for many users should send an API key. Without one, al
 Append `?format=csv` to any endpoint to get CSV output instead of JSON:
 
 ```bash
-curl https://f1-live-api.onrender.com/timing?format=csv
-curl https://f1-live-api.onrender.com/calendar?format=csv
-curl https://f1-live-api.onrender.com/standings/drivers?format=csv
+curl http://localhost:3000/timing?format=csv
+curl http://localhost:3000/calendar?format=csv
+curl http://localhost:3000/standings/drivers?format=csv
 ```
 
 - Nested objects are flattened with `_` separators (e.g. `telemetry_speed`)
@@ -313,15 +313,15 @@ The history endpoints proxy the F1 static archive at `livetiming.formula1.com/st
 
 ```bash
 # 1. List available seasons
-curl https://f1-live-api.onrender.com/history
+curl http://localhost:3000/history
 # Returns: { "years": [2026, 2025, ...] }
 
 # 2. List meetings for a year
-curl https://f1-live-api.onrender.com/history/2026
+curl http://localhost:3000/history/2026
 # Returns meetings with session paths
 
 # 3. Fetch specific session data using the path from step 2
-curl "https://f1-live-api.onrender.com/history/session?path=2026/2026-03-08_Australian_Grand_Prix/2026-03-07_Qualifying/&topic=TimingData"
+curl "http://localhost:3000/history/session?path=2026/2026-03-08_Australian_Grand_Prix/2026-03-07_Qualifying/&topic=TimingData"
 ```
 
 **Available topics (14):** `SessionInfo`, `TimingData`, `TimingAppData`, `TimingStats`, `WeatherData`, `TrackStatus`, `RaceControlMessages`, `DriverList`, `LapCount`, `TopThree`, `TeamRadio`, `SessionData`, `ExtrapolatedClock`, `Heartbeat`
@@ -530,7 +530,7 @@ curl "https://f1-live-api.onrender.com/history/session?path=2026/2026-03-08_Aust
 ### Browser / JavaScript
 
 ```js
-const es = new EventSource('https://f1-live-api.onrender.com/telemetry/stream/44');
+const es = new EventSource('http://localhost:3000/telemetry/stream/44');
 
 es.addEventListener('snapshot', e => {
   const data = JSON.parse(e.data);
@@ -549,7 +549,7 @@ es.onmessage = e => {
 import requests
 
 response = requests.get(
-    'https://f1-live-api.onrender.com/telemetry/stream/all',
+    'http://localhost:3000/telemetry/stream/all',
     stream=True
 )
 
@@ -564,7 +564,7 @@ for line in response.iter_lines():
 ### curl
 
 ```bash
-curl -N https://f1-live-api.onrender.com/stream/timing
+curl -N http://localhost:3000/stream/timing
 ```
 
 ---
@@ -574,13 +574,16 @@ curl -N https://f1-live-api.onrender.com/stream/timing
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PORT` | `3000` | Server port |
+| `HOST` | *(all addresses)* | Limits who can connect, for example `127.0.0.1` when the app runs this service itself |
 | `F1_SEASON` | `2026` | The season to serve. Set it to `2027` to roll over |
 | `API_KEYS` | *(none)* | Comma-separated API keys. Auth is disabled when unset |
 | `API_KEY_RATE_LIMIT` | `1200` | Requests per minute for each API key |
 | `TRUST_PROXY` | *(off)* | Number of proxies in front of the API. Set it on any host that adds `X-Forwarded-For`, or all visitors look like one address |
 | `DATA_DIR` | `src/data` | Where results, calendar and live state are kept |
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | *(none)* | Durable copy. Needed on any host with a temporary disk |
-| `F1_PROXY_URL` | *(none)* | HTTP CONNECT proxy for the live connection |
+| `F1_PROXY_URL` | *(none)* | HTTP CONNECT proxy for the live connection. Not used in production |
+
+Formula 1 refuses some hosting companies with status 403. On 22 December 2026 it accepted Render and refused Northflank.
 
 ---
 

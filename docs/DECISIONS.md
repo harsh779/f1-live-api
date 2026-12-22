@@ -178,3 +178,15 @@ given F1's CDN folder layout.
 **Decision:** on HTTP 401 the API records the refusal, waits 15 minutes and doubles the wait up to 6 hours.
 
 **Reason:** access is F1's to give. Live capture with a durable copy is now the main source of results, and the archive only fills gaps.
+
+---
+
+## 2026-12-22 - Runs inside the league app
+
+**Decision:** in production the app starts this service as a child process (`F1_TIMING_API=embedded` there) and installs one exact commit of it.
+
+**Reason:** F1 refuses the previous host and accepts Render, where the free hours cover one service that is always on.
+
+**Alternatives considered:** a separate paid service, a computer at home, and proxies. F1 refused every proxy tested.
+
+**Consequence:** a change here reaches players only when the app's `package.json` points to the new commit.

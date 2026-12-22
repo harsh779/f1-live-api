@@ -2,6 +2,9 @@
 
 This diagram shows how the F1 Live API and F1 Predictor League app work together after the dynamic calendar and standings fixes.
 
+> Since 22 December 2026 the app runs this service inside its own hosting service. The flow below is the same, but the
+> connection between the two never leaves the machine. The static archive currently refuses access (HTTP 401).
+
 ```mermaid
 flowchart TD
     subgraph EXT["External F1 Sources"]
