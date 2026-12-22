@@ -1,48 +1,29 @@
 const { Router } = require('express');
-const https = require('https');
+const archive = require('../f1timing/archive');
+const { BoundedCache } = require('../f1timing/cache');
 
 const router = Router();
 
-const STATIC_BASE = 'https://livetiming.formula1.com/static';
+const REQUEST = { caller: 'history', headers: { 'User-Agent': 'BestHTTP' } };
+const cache = new BoundedCache({ max: 50, ttlMs: 5 * 60 * 1000 });
 
-// In-memory cache with TTL
-const cache = new Map();
-const CACHE_TTL = 300_000; // 5 minutes
+const getCached = key => cache.get(key);
+const setCache  = (key, data) => cache.set(key, data);
+const fetchJson = path => archive.fetchJSON(path, REQUEST);
 
-function getCached(key) {
-  const entry = cache.get(key);
-  if (!entry) return null;
-  if (Date.now() - entry.ts > CACHE_TTL) { cache.delete(key); return null; }
-  return entry.data;
-}
-
-function setCache(key, data) {
-  cache.set(key, { data, ts: Date.now() });
-}
-
-function fetchJson(url) {
-  return new Promise((resolve, reject) => {
-    https.get(url, { headers: { 'User-Agent': 'BestHTTP' } }, (res) => {
-      if (res.statusCode !== 200) {
-        res.resume();
-        return reject(new Error(`HTTP ${res.statusCode}`));
-      }
-      let body = '';
-      res.on('data', c => (body += c));
-      res.on('end', () => {
-        try {
-          // Strip BOM if present
-          const clean = body.charCodeAt(0) === 0xFEFF ? body.slice(1) : body;
-          resolve(JSON.parse(clean));
-        }
-        catch { reject(new Error('Invalid JSON')); }
-      });
-    }).on('error', reject);
+/** 503 when F1 refuses the archive, 502 for any other upstream fault. */
+function sendUpstreamError(res, err, message, extra = {}) {
+  const refused = err instanceof archive.ArchiveUnavailableError;
+  res.status(refused ? 503 : 502).json({
+    error: refused ? 'F1 archive is refusing access' : message,
+    detail: err.message,
+    ...(refused && { archive: archive.getHealth() }),
+    ...extra,
   });
 }
 
 /**
- * GET /history — list available seasons
+ * GET /history - list available seasons
  * Archive format: { Years: [{ Year: 2024, Path: "2024/" }, ...] }
  */
 router.get('/', async (req, res) => {
@@ -50,7 +31,7 @@ router.get('/', async (req, res) => {
     const cached = getCached('index');
     if (cached) return res.json(cached);
 
-    const index = await fetchJson(`${STATIC_BASE}/Index.json`);
+    const index = await fetchJson('Index.json');
     const years = (index.Years || []).map(y => y.Year).sort((a, b) => b - a);
     const result = {
       description: 'F1 historical session archive from livetiming.formula1.com',
@@ -60,7 +41,7 @@ router.get('/', async (req, res) => {
     setCache('index', result);
     res.json(result);
   } catch (err) {
-    res.status(502).json({ error: 'Failed to fetch archive index', detail: err.message });
+    sendUpstreamError(res, err, 'Failed to fetch archive index');
   }
 });
 
@@ -85,12 +66,12 @@ router.get('/session', async (req, res) => {
     return res.status(400).json({ error: `Invalid topic. Available: ${allowed.join(', ')}` });
   }
 
-  // Sanitise path — only allow alphanumerics, dashes, underscores, slashes, dots
-  if (!/^[\w\-./]+$/.test(sessionPath)) {
+  // Sanitise path - only allow alphanumerics, dashes, underscores, slashes, dots
+  if (!/^[\w\-./]+$/.test(sessionPath) || sessionPath.includes('..')) {
     return res.status(400).json({ error: 'Invalid path' });
   }
 
-  const archiveUrl = `${STATIC_BASE}/${sessionPath}${topic}.json`;
+  const archiveUrl = `${sessionPath}${topic}.json`;
   const cacheKey = `session:${sessionPath}:${topic}`;
 
   try {
@@ -101,16 +82,12 @@ router.get('/session', async (req, res) => {
     setCache(cacheKey, data);
     res.json(data);
   } catch (err) {
-    res.status(502).json({
-      error: 'Failed to fetch archive data',
-      detail: err.message,
-      hint: `Tried: ${archiveUrl}`,
-    });
+    sendUpstreamError(res, err, 'Failed to fetch archive data', { hint: `Tried: ${archiveUrl}` });
   }
 });
 
 /**
- * GET /history/:year — list meetings and sessions for a year
+ * GET /history/:year - list meetings and sessions for a year
  * Year index: { Year: 2024, Meetings: [{ Key, Name, Location, Sessions: [...] }] }
  */
 router.get('/:year', async (req, res) => {
@@ -122,7 +99,7 @@ router.get('/:year', async (req, res) => {
     const cached = getCached(cacheKey);
     if (cached) return res.json(cached);
 
-    const data = await fetchJson(`${STATIC_BASE}/${year}/Index.json`);
+    const data = await fetchJson(`${year}/Index.json`);
     const meetings = (data.Meetings || []).map(m => ({
       key:      m.Key || null,
       name:     m.Name || null,
@@ -148,7 +125,7 @@ router.get('/:year', async (req, res) => {
     setCache(cacheKey, result);
     res.json(result);
   } catch (err) {
-    res.status(502).json({ error: `Failed to fetch ${year} data`, detail: err.message });
+    sendUpstreamError(res, err, `Failed to fetch ${year} data`);
   }
 });
 

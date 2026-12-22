@@ -1,56 +1,52 @@
+/**
+ * The season calendar, read from formula1.com and kept as a last-good copy.
+ *
+ * Two rules protect everyone who builds on it:
+ *   1. A race is identified by its formula1.com slug. Its round number is only
+ *      its place in the current calendar and can change mid-season.
+ *   2. A refresh either produces a complete calendar or changes nothing. A race
+ *      whose page cannot be read keeps its last-good entry, so one failed
+ *      request can never renumber the races after it.
+ */
 const fs = require('fs');
 const path = require('path');
-const { calendar2026: staticCalendarMetadata } = require('./calendar');
-const { loadKV, saveKV } = require('../f1timing/persistence');
+const { SEASON } = require('../config/season');
+const { trackFor } = require('./tracks');
+const archive = require('../f1timing/archive');
+const { DATA_DIR, loadKV, saveKV, writeFileAtomic } = require('../f1timing/persistence');
+const { normalizeName } = require('../f1timing/resultQuality');
 
-const YEAR = 2026;
-const CACHE_KEY = 'calendar_2026_dynamic';
-const INDEX_URL = `https://livetiming.formula1.com/static/${YEAR}/Index.json`;
-const F1_RACING_BASE_URL = `https://www.formula1.com/en/racing/${YEAR}`;
-const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '../data');
-const CACHE_FILE = path.join(DATA_DIR, 'calendar_2026_dynamic.json');
+const cacheKey  = season => `calendar_${season}_dynamic`;
+const cacheFile = season => path.join(DATA_DIR, `${cacheKey(season)}.json`);
+const SEASON_URL = `https://www.formula1.com/en/racing/${SEASON}`;
+const MIN_RACES = 15;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-let _calendar = [];
-let _lastRefresh = null;
+let calendar = [];
+let lastRefresh = null;
+let liveSessionInfo = null; // what the live feed currently shows
+let omitted = []; // races linked by F1 that have never had a published schedule
 
-const trackMetadataByName = new Map(
-  staticCalendarMetadata.map(race => [normalizeName(race.name), {
-    circuit: race.circuit,
-    country: race.country,
-    track: race.track,
-  }])
-);
+const clone = value => JSON.parse(JSON.stringify(value));
 
-function cloneCalendar(calendar) {
-  return JSON.parse(JSON.stringify(calendar || []));
+function isValidCalendar(races) {
+  return Array.isArray(races)
+    && races.length >= MIN_RACES
+    && races.every(r => r?.round && r.name && r.slug && r.sessions?.race);
 }
 
-function normalizeName(value = '') {
-  return String(value)
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, '');
-}
+// ── Parsing ──────────────────────────────────────────────────────────────────
 
-function isValidCalendar(calendar) {
-  return Array.isArray(calendar)
-    && calendar.length >= 20
-    && calendar.every(r => r && r.round && r.name && r.sessions?.race);
-}
-
+/** F1's archive gives local times plus a separate offset. */
 function toOffsetIso(startDate, gmtOffset) {
   if (!startDate) return null;
-  if (/[zZ]|[+-]\d\d:\d\d$/.test(startDate)) {
-    const direct = new Date(startDate);
-    return Number.isNaN(direct.getTime()) ? null : direct.toISOString();
+  let text = String(startDate);
+  if (!/[zZ]$|[+-]\d\d:\d\d$/.test(text)) {
+    const offset = String(gmtOffset || '00:00:00');
+    const [hh = '00', mm = '00'] = offset.replace(/^[+-]/, '').split(':');
+    text += `${offset.startsWith('-') ? '-' : '+'}${hh.padStart(2, '0')}:${mm.padStart(2, '0')}`;
   }
-
-  const offset = String(gmtOffset || '00:00:00');
-  const sign = offset.startsWith('-') ? '-' : '+';
-  const clean = offset.replace(/^[+-]/, '');
-  const [hh = '00', mm = '00'] = clean.split(':');
-  const parsed = new Date(`${startDate}${sign}${hh.padStart(2, '0')}:${mm.padStart(2, '0')}`);
+  const parsed = new Date(text);
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
 }
 
@@ -60,315 +56,305 @@ function sessionKey(session) {
   const number = Number(session?.Number || 0);
 
   if (name.includes('sprint qualifying') || name.includes('sprint shootout')) return 'sprint_qualifying';
-  if (name === 'sprint' || (type === 'race' && name.includes('sprint'))) return 'sprint';
+  if (name.includes('sprint')) return 'sprint';
   if (name.includes('qualifying') || type === 'qualifying') return 'qualifying';
-  if (name === 'race' || (type === 'race' && !name.includes('sprint'))) return 'race';
-  if (name.includes('practice 1') || (type === 'practice' && number === 1)) return 'fp1';
-  if (name.includes('practice 2') || (type === 'practice' && number === 2)) return 'fp2';
-  if (name.includes('practice 3') || (type === 'practice' && number === 3)) return 'fp3';
-  return null;
-}
-
-function attachTrackMetadata(race) {
-  const metadata = trackMetadataByName.get(normalizeName(race.name));
-  if (!metadata) return race;
-  return {
-    ...race,
-    circuit: race.circuit || metadata.circuit || null,
-    country: race.country || metadata.country || null,
-    track: race.track || metadata.track || null,
-  };
-}
-
-function findCalendarRace(meeting) {
-  const meetingName = normalizeName(meeting?.Name);
-  const round = Number(meeting?.Number || 0);
-  return _calendar.find(r => normalizeName(r.name) === meetingName)
-    || _calendar.find(r => Number(r.apiRound || r.officialRound || 0) === round && /grand prix/i.test(meeting?.Name || ''))
-    || null;
-}
-
-function mergeSessionsFromIndex(index) {
-  let updated = 0;
-  const meetings = Array.isArray(index?.Meetings) ? index.Meetings : [];
-
-  for (const meeting of meetings) {
-    if (!/grand prix/i.test(meeting?.Name || '')) continue;
-    const race = findCalendarRace(meeting);
-    if (!race) continue;
-
-    const timingRound = Number(meeting?.Number || 0);
-    if (timingRound && race.apiRound !== timingRound) {
-      race.apiRound = timingRound;
-      race.timingMeetingKey = meeting.Key || race.timingMeetingKey || null;
-      updated++;
-    }
-
-    const sessions = Array.isArray(meeting.Sessions) ? meeting.Sessions : [];
-    for (const session of sessions) {
-      const key = sessionKey(session);
-      const iso = toOffsetIso(session.StartDate, session.GmtOffset);
-      if (!key || !iso) continue;
-      if (!race.sessions) race.sessions = {};
-      if (!race.sessions[key]) {
-        race.sessions[key] = iso;
-        if (key === 'race') race.date = iso;
-        updated++;
-      }
-    }
+  for (const n of [1, 2, 3]) {
+    if (name.includes(`practice ${n}`) || (type === 'practice' && number === n)) return `fp${n}`;
   }
-
-  return updated;
-}
-
-function keyFromF1EventName(name) {
-  const value = String(name || '').toLowerCase();
-  if (value.includes('sprint qualifying') || value.includes('sprint shootout')) return 'sprint_qualifying';
-  if (value.includes('practice 1') || value.includes('free practice 1')) return 'fp1';
-  if (value.includes('practice 2') || value.includes('free practice 2')) return 'fp2';
-  if (value.includes('practice 3') || value.includes('free practice 3')) return 'fp3';
-  if (value.includes('sprint') && !value.includes('qualifying')) return 'sprint';
-  if (value.includes('qualifying')) return 'qualifying';
-  if (value.includes('race')) return 'race';
+  if (name.includes('race') || type === 'race') return 'race';
   return null;
 }
 
-function cleanRaceName(name = '') {
-  let value = String(name || '')
-    .replace(/^FORMULA 1\s+/i, '')
-    .replace(/\s+2026$/i, '')
-    .trim();
-
-  const suffixes = [
-    'Australian Grand Prix',
-    'Chinese Grand Prix',
-    'Japanese Grand Prix',
-    'Miami Grand Prix',
-    'Canadian Grand Prix',
-    'Monaco Grand Prix',
-    'Barcelona-Catalunya Grand Prix',
-    'Austrian Grand Prix',
-    'British Grand Prix',
-    'Belgian Grand Prix',
-    'Hungarian Grand Prix',
-    'Dutch Grand Prix',
-    'Italian Grand Prix',
-    'Spanish Grand Prix',
-    'Azerbaijan Grand Prix',
-    'Singapore Grand Prix',
-    'United States Grand Prix',
-    'Mexico City Grand Prix',
-    'Brazilian Grand Prix',
-    'Las Vegas Grand Prix',
-    'Qatar Grand Prix',
-    'Abu Dhabi Grand Prix',
-  ];
-
-  return suffixes.find(suffix => normalizeName(value).endsWith(normalizeName(suffix))) || value;
-}
-
-function raceNameFromSubEvents(subEvents = []) {
-  for (const subEvent of subEvents) {
-    const parts = String(subEvent?.name || '').split(' - ');
+function raceNameFromSubEvents(subEvents) {
+  for (const { name } of subEvents) {
+    const parts = String(name || '').split(' - ');
     if (parts.length > 1 && /grand prix/i.test(parts[1])) return parts.slice(1).join(' - ').trim();
   }
   return null;
 }
 
-function extractJsonLd(html) {
-  const blocks = [...String(html || '').matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
-  for (const block of blocks) {
+function cleanRaceName(name) {
+  return String(name || '').replace(/^FORMULA 1\s+/i, '').replace(new RegExp(`\\s+${SEASON}$`), '').trim();
+}
+
+function extractEvent(html) {
+  const blocks = String(html || '').matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi);
+  for (const [, json] of blocks) {
     try {
-      const parsed = JSON.parse(block[1]);
-      const items = Array.isArray(parsed) ? parsed : [parsed];
-      const event = items.find(item => Array.isArray(item?.subEvent));
+      const event = [].concat(JSON.parse(json)).find(item => Array.isArray(item?.subEvent));
       if (event) return event;
-    } catch {}
+    } catch { /* not this block */ }
   }
   return null;
 }
 
-async function fetchHtml(url) {
-  const response = await fetch(url, {
-    headers: { 'user-agent': 'Mozilla/5.0 (compatible; f1-live-api calendar refresh)' },
-  });
-  if (!response.ok) throw new Error(`${url} HTTP ${response.status}`);
-  return response.text();
+/** Add circuit facts. Known tracks win over the page, which repeats the race name as the place. */
+function withTrack(race, season = SEASON) {
+  const facts = trackFor(race.slug);
+  if (!facts) return { country_code: null, lat: null, lon: null, ...race, season };
+  return { ...race, ...clone(facts), season };
 }
 
-async function fetchSeasonSlugs() {
-  const html = await fetchHtml(F1_RACING_BASE_URL);
-  const slugs = [...new Set(
-    [...html.matchAll(/\/en\/racing\/2026\/([a-z0-9-]+)/g)]
-      .map(match => match[1])
-      .filter(slug => !slug.startsWith('pre-season'))
-  )];
-  if (slugs.length < 15) throw new Error('F1.com season page returned too few race links');
-  return slugs;
-}
-
-async function fetchRaceFromF1Page(slug) {
-  const html = await fetchHtml(`${F1_RACING_BASE_URL}/${slug}`);
-  const event = extractJsonLd(html);
-  const subEvents = Array.isArray(event?.subEvent) ? event.subEvent : [];
+/** A race from its page, or null when the page has no race time published. */
+function parseRacePage(slug, html) {
+  const event = extractEvent(html);
+  const subEvents = event?.subEvent || [];
   const sessions = {};
-
   for (const subEvent of subEvents) {
-    const key = keyFromF1EventName(subEvent?.name);
-    const start = subEvent?.startDate ? new Date(subEvent.startDate) : null;
-    if (!key || !start || Number.isNaN(start.getTime())) continue;
-    sessions[key] = start.toISOString();
+    const key = sessionKey({ Name: String(subEvent?.name || '').split(' - ')[0] });
+    const iso = toOffsetIso(subEvent?.startDate, null);
+    if (key && iso) sessions[key] = iso;
   }
-
   if (!sessions.race) return null;
 
-  const location = event?.location || {};
-  const raceName = raceNameFromSubEvents(subEvents) || cleanRaceName(event?.name || slug);
-
+  const place = event.location || {};
   return {
-    round: 0,
     slug,
-    name: raceName,
+    name: raceNameFromSubEvents(subEvents) || cleanRaceName(event.name || slug),
     hasSprint: Boolean(sessions.sprint || sessions.sprint_qualifying),
     date: sessions.race,
-    circuit: location.name || null,
-    country: location.address ? String(location.address).split(',').pop().trim() : null,
-    city: location.name || null,
+    circuit: place.name || null,
+    country: place.address ? String(place.address).split(',').pop().trim() : null,
+    city: place.name || null,
     track: null,
     sessions,
   };
 }
 
-async function buildCalendarFromF1Pages() {
+// ── Fetching ─────────────────────────────────────────────────────────────────
+
+async function fetchHtml(url) {
+  const response = await fetch(url, {
+    headers: { 'user-agent': 'Mozilla/5.0 (compatible; f1-live-api calendar refresh)' },
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.text();
+}
+
+async function fetchSeasonSlugs() {
+  const html = await fetchHtml(SEASON_URL);
+  const links = html.matchAll(new RegExp(`/en/racing/${SEASON}/([a-z0-9-]+)`, 'g'));
+  const slugs = [...new Set([...links].map(m => m[1]))].filter(slug => !/^(pre-season|testing)/.test(slug));
+  if (slugs.length < MIN_RACES) throw new Error(`F1.com season page listed only ${slugs.length} races`);
+  return slugs;
+}
+
+async function buildCalendar() {
   const slugs = await fetchSeasonSlugs();
+  const lastGood = new Map(calendar.map(r => [r.slug, r]));
   const races = [];
+  const unscheduled = [];
 
   for (const slug of slugs) {
+    const known = lastGood.get(slug);
+    let race;
     try {
-      const race = await fetchRaceFromF1Page(slug);
-      if (race) races.push(race);
+      race = parseRacePage(slug, await fetchHtml(`${SEASON_URL}/${slug}`));
     } catch (e) {
-      console.warn(`[CAL] F1.com schedule unavailable for ${slug}:`, e.message);
+      if (!known) throw new Error(`Calendar refresh abandoned: ${slug} could not be read (${e.message}) and has no last-good entry`);
+      console.warn(`[CAL] ${slug} could not be read (${e.message}); keeping its last-good entry`);
     }
+    if (race === null && !known) {
+      console.warn(`[CAL] ${slug} has no published race time yet; left out of the calendar`);
+      unscheduled.push(slug);
+      continue;
+    }
+    // Archive identifiers come from other sources and survive a page refresh.
+    const { apiRound, timingMeetingKey } = known || {};
+    races.push(race ? { ...race, ...(apiRound && { apiRound }), ...(timingMeetingKey && { timingMeetingKey }) } : known);
+  }
+
+  // A race that has been run stays in the season even if F1 unlinks its page.
+  for (const known of calendar) {
+    if (slugs.includes(known.slug)) continue;
+    if (new Date(known.sessions.race) < new Date()) races.push(known);
+    else console.warn(`[CAL] ${known.slug} is no longer listed by F1.com and was removed`);
   }
 
   races.sort((a, b) => new Date(a.sessions.race) - new Date(b.sessions.race));
-  races.forEach((race, index) => { race.round = index + 1; });
-  const enriched = races.map(attachTrackMetadata);
-  if (!isValidCalendar(enriched)) throw new Error('F1.com calendar did not produce a valid season calendar');
-  _calendar = enriched;
-  return races.length;
+  const result = races.map((race, i) => ({ round: i + 1, ...withTrack(race), round: i + 1 }));
+  if (!isValidCalendar(result)) throw new Error('F1.com did not produce a valid season calendar');
+  return { races: result, unscheduled };
 }
 
-async function fetchIndex() {
-  const response = await fetch(INDEX_URL, {
-    headers: { 'user-agent': 'f1-live-api calendar refresh' },
-  });
-  if (!response.ok) throw new Error(`F1 static index HTTP ${response.status}`);
-  return response.json();
+// ── Lookup ───────────────────────────────────────────────────────────────────
+
+/** First and last moment that can belong to a race weekend, with room for local-time dates. */
+function weekendWindow(race) {
+  const times = Object.values(race.sessions || {}).map(t => Date.parse(t)).filter(Number.isFinite);
+  return { from: Math.min(...times) - 1.5 * DAY_MS, to: Date.parse(race.sessions.race) + 1.5 * DAY_MS };
 }
 
-async function saveCalendarCache() {
-  try {
-    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(CACHE_FILE, JSON.stringify({ calendar: _calendar, last_refresh: _lastRefresh }, null, 2));
-    await saveKV(CACHE_KEY, { calendar: _calendar, last_refresh: _lastRefresh });
-  } catch (e) {
-    console.warn('[CAL] Failed to save dynamic calendar cache:', e.message);
-  }
+/** The race whose weekend contains a date. Dates identify an event; names and numbers change. */
+function findRaceByDate(date, races = calendar) {
+  const text = String(date || '');
+  const at = Date.parse(/[zZ]$|[+-]\d\d:\d\d$/.test(text) ? text : `${text}Z`);
+  if (!Number.isFinite(at)) return null;
+  const centre = race => Math.abs(Date.parse(race.sessions.race) - at);
+  return races
+    .filter(race => { const w = weekendWindow(race); return at >= w.from && at <= w.to; })
+    .sort((a, b) => centre(a) - centre(b))[0] || null;
 }
 
-async function loadCalendarCache() {
-  try {
-    const raw = await loadKV(CACHE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (isValidCalendar(parsed.calendar)) {
-        _calendar = cloneCalendar(parsed.calendar);
-        _lastRefresh = parsed.last_refresh || null;
-        console.log('[CAL] Loaded dynamic calendar cache from Turso');
-        return true;
-      }
+const findRaceBySlug = slug => calendar.find(r => r.slug === slug) || null;
+
+function findRaceForMeeting(meeting, startDate) {
+  return findRaceByDate(startDate)
+    || calendar.find(r => normalizeName(r.name) === normalizeName(meeting?.Name))
+    || null;
+}
+
+// ── Other sources ────────────────────────────────────────────────────────────
+
+function applyMeeting(race, meeting) {
+  const number = Number(meeting?.Number || 0);
+  if (!number || race.apiRound === number) return false;
+  race.apiRound = number;
+  race.timingMeetingKey = meeting.Key || race.timingMeetingKey || null;
+  return true;
+}
+
+/** Fill gaps from the archive index: F1's own meeting numbers and missing session times. */
+function mergeSessionsFromIndex(index) {
+  let updated = 0;
+  for (const meeting of index?.Meetings || []) {
+    if (!/grand prix/i.test(meeting?.Name || '')) continue;
+    const sessions = meeting.Sessions || [];
+    const race = findRaceForMeeting(meeting, sessions[sessions.length - 1]?.StartDate);
+    if (!race) continue;
+    if (applyMeeting(race, meeting)) updated++;
+    for (const session of sessions) {
+      const key = sessionKey(session);
+      const iso = toOffsetIso(session.StartDate, session.GmtOffset);
+      if (key && iso && !race.sessions[key]) { race.sessions[key] = iso; updated++; }
     }
-  } catch (e) {
-    console.warn('[CAL] Failed to load dynamic calendar cache:', e.message);
   }
-
-  try {
-    if (!fs.existsSync(CACHE_FILE)) return false;
-    const parsed = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8'));
-    if (!isValidCalendar(parsed.calendar)) return false;
-    _calendar = cloneCalendar(parsed.calendar);
-    _lastRefresh = parsed.last_refresh || null;
-    console.log('[CAL] Loaded dynamic calendar cache from disk');
-    return true;
-  } catch (e) {
-    console.warn('[CAL] Failed to load disk calendar cache:', e.message);
-    return false;
-  }
+  return updated;
 }
 
-async function init() {
-  const loaded = await loadCalendarCache();
-  try {
-    await refresh();
-  } catch (e) {
-    console.warn('[CAL] Initial refresh failed:', e.message);
-    if (!loaded) _calendar = [];
-  }
-  return getCalendar();
-}
-
-async function refresh() {
-  const raceCount = await buildCalendarFromF1Pages();
-  let indexUpdates = 0;
-  try {
-    const index = await fetchIndex();
-    indexUpdates = mergeSessionsFromIndex(index);
-  } catch (e) {
-    console.warn('[CAL] F1 static index unavailable:', e.message);
-  }
-  _lastRefresh = new Date().toISOString();
-  await saveCalendarCache();
-  console.log(`[CAL] Refreshed calendar (${raceCount} F1.com races, ${indexUpdates} static index gap-fill update${indexUpdates === 1 ? '' : 's'})`);
-  return getCalendar();
-}
-
+/** The live feed is the best source for the session it is showing. */
 function applySessionInfo(sessionInfo) {
-  const meeting = sessionInfo?.Meeting;
-  const race = findCalendarRace(meeting);
+  const race = findRaceForMeeting(sessionInfo?.Meeting, sessionInfo?.StartDate);
   const key = sessionKey(sessionInfo);
   const iso = toOffsetIso(sessionInfo?.StartDate, sessionInfo?.GmtOffset);
   if (!race || !key || !iso) return false;
 
-  if (!race.sessions) race.sessions = {};
-  if (race.sessions[key] === iso) return false;
-  race.sessions[key] = iso;
-  if (key === 'race') race.date = iso;
-  _lastRefresh = new Date().toISOString();
-  saveCalendarCache();
-  console.log(`[CAL] Updated ${race.name} ${key} from live SessionInfo`);
-  return true;
+  let changed = applyMeeting(race, sessionInfo.Meeting);
+  if (Date.parse(race.sessions[key]) !== Date.parse(iso)) {
+    race.sessions[key] = iso;
+    if (key === 'race') race.date = iso;
+    changed = true;
+    console.log(`[CAL] Updated ${race.name} ${key} from live SessionInfo`);
+  }
+  if (changed) saveCache();
+  return changed;
 }
 
 function hookSessionInfo(state) {
-  if (!state?.on) return;
-  state.on('topic:SessionInfo', () => applySessionInfo(state.sessionInfo));
+  state.on('topic:SessionInfo', () => {
+    liveSessionInfo = state.sessionInfo;
+    applySessionInfo(liveSessionInfo);
+  });
 }
 
-function getCalendar() {
-  return cloneCalendar(_calendar);
+// ── Cache ────────────────────────────────────────────────────────────────────
+
+async function saveCache() {
+  const payload = { calendar, last_refresh: lastRefresh };
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    writeFileAtomic(cacheFile(SEASON), JSON.stringify(payload, null, 2));
+    await saveKV(cacheKey(SEASON), payload);
+  } catch (e) {
+    console.warn('[CAL] Failed to save calendar cache:', e.message);
+  }
 }
 
-function getLastRefresh() {
-  return _lastRefresh;
+/** Last-good copy of any season's calendar, from Turso or disk, or null. */
+async function readCache(season) {
+  const sources = [
+    ['Turso', () => loadKV(cacheKey(season))],
+    ['disk',  () => (fs.existsSync(cacheFile(season)) ? fs.readFileSync(cacheFile(season), 'utf8') : null)],
+  ];
+  for (const [source, read] of sources) {
+    try {
+      const text = await read();
+      const parsed = text ? JSON.parse(text) : null;
+      if (parsed && isValidCalendar(parsed.calendar)) {
+        return { races: parsed.calendar.map(race => withTrack(race, season)), refreshed: parsed.last_refresh || null, source };
+      }
+    } catch (e) {
+      console.warn(`[CAL] Failed to load ${season} calendar from ${source}:`, e.message);
+    }
+  }
+  return null;
 }
+
+const pastSeasons = new Map();
+
+/** The races of a season. Earlier seasons are read from their saved calendar. */
+async function getSeasonRaces(season = SEASON) {
+  if (season === SEASON) return getCalendar();
+  if (!pastSeasons.has(season)) pastSeasons.set(season, (await readCache(season))?.races || []);
+  return pastSeasons.get(season);
+}
+
+// ── Public operations ────────────────────────────────────────────────────────
+
+let refreshing = null;
+
+async function doRefresh() {
+  const { races, unscheduled } = await buildCalendar();
+  calendar = races;
+  omitted = unscheduled;
+
+  let gapFills = 0;
+  try {
+    gapFills = mergeSessionsFromIndex(await archive.fetchJSON(`${SEASON}/Index.json`, {
+      caller: 'calendar',
+      headers: { 'user-agent': 'f1-live-api calendar refresh' },
+    }));
+  } catch (e) {
+    console.warn('[CAL] F1 archive index unavailable:', e.message);
+  }
+  lastRefresh = new Date().toISOString();
+  applySessionInfo(liveSessionInfo); // the page may still show the old time
+  await saveCache();
+  console.log(`[CAL] Refreshed ${SEASON} calendar (${calendar.length} races, ${gapFills} archive updates)`);
+  return getCalendar();
+}
+
+/** Concurrent callers share one refresh. */
+function refresh() {
+  refreshing ||= doRefresh().finally(() => { refreshing = null; });
+  return refreshing;
+}
+
+async function init() {
+  const cached = await readCache(SEASON);
+  if (cached) {
+    calendar = cached.races;
+    lastRefresh = cached.refreshed;
+    console.log(`[CAL] Loaded last-good calendar from ${cached.source}`);
+  }
+  try {
+    await refresh();
+  } catch (e) {
+    console.warn('[CAL] Initial refresh failed, using last-good calendar:', e.message);
+  }
+  return getCalendar();
+}
+
+const getCalendar = () => clone(calendar);
+const getLastRefresh = () => lastRefresh;
+const getOmitted = () => [...omitted];
+
+/** Test seam. */
+function _setCalendar(races) { calendar = clone(races); omitted = []; }
 
 module.exports = {
-  init,
-  refresh,
-  hookSessionInfo,
-  applySessionInfo,
-  getCalendar,
-  getLastRefresh,
+  init, refresh, hookSessionInfo, applySessionInfo, mergeSessionsFromIndex,
+  getCalendar, getSeasonRaces, getLastRefresh, getOmitted, findRaceByDate, findRaceBySlug,
+  MIN_RACES, _setCalendar,
 };

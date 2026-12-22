@@ -1,5 +1,6 @@
 const { Router } = require('express');
 const state = require('../f1timing/state');
+const { toList } = require('../f1timing/merge');
 
 const router = Router();
 
@@ -18,8 +19,7 @@ function buildPitStops() {
       const d      = drivers[num] || {};
       const td     = timing[num]  || {};
       const app    = appData[num] || {};
-      const stints = app.Stints || [];
-      const stintsArr = Array.isArray(stints) ? stints : Object.values(stints);
+      const stintsArr = toList(app.Stints);
 
       const pitStops = stintsArr.slice(1).map((stint, i) => ({
         stop_number: i + 1,
@@ -49,7 +49,7 @@ function buildPitStops() {
     .sort((a, b) => b.total_stops - a.total_stops);
 }
 
-/** GET /pits — all drivers' pit stop data */
+/** GET /pits - all drivers' pit stop data */
 router.get('/', (req, res) => {
   res.json({
     timestamp: new Date().toISOString(),
@@ -58,7 +58,7 @@ router.get('/', (req, res) => {
   });
 });
 
-/** GET /pits/:number — single driver's pit stops */
+/** GET /pits/:number - single driver's pit stops */
 router.get('/:number', (req, res) => {
   const driver = buildPitStops().find(d => d.driver_number == req.params.number);
   if (!driver) return res.status(404).json({ error: 'Driver not found' });

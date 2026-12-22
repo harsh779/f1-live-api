@@ -3,25 +3,34 @@ const calendarService = require('../data/calendarService');
 
 const router = Router();
 
-/** GET /calendar — full 2026 season calendar */
+/** GET /calendar - full season calendar */
 router.get('/', (req, res) => {
   res.json(calendarService.getCalendar());
 });
 
+const REFRESH_INTERVAL_MS = 60 * 1000;
+let lastAttempt = 0;
+
+/** POST /calendar/refresh - at most one real refresh a minute, however many callers ask */
 router.post('/refresh', async (_req, res) => {
+  const reply = refreshed => res.json({
+    ok: true,
+    refreshed,
+    last_refresh: calendarService.getLastRefresh(),
+    omitted: calendarService.getOmitted(),
+    calendar: calendarService.getCalendar(),
+  });
+  if (Date.now() - lastAttempt < REFRESH_INTERVAL_MS) return reply(false);
+  lastAttempt = Date.now();
   try {
-    const calendar = await calendarService.refresh();
-    res.json({
-      ok: true,
-      last_refresh: calendarService.getLastRefresh(),
-      calendar,
-    });
+    await calendarService.refresh();
+    reply(true);
   } catch (e) {
     res.status(502).json({ ok: false, error: e.message });
   }
 });
 
-/** GET /calendar/next — next upcoming session */
+/** GET /calendar/next - next upcoming session */
 router.get('/next', (req, res) => {
   const now = new Date();
 
@@ -36,6 +45,8 @@ router.get('/next', (req, res) => {
       const sessionTime = new Date(sessions[key]);
       if (sessionTime > now) {
         return res.json({
+          season:       race.season,
+          slug:         race.slug,
           round:        race.round,
           meeting:      race.name,
           circuit:      race.circuit,
@@ -55,7 +66,7 @@ router.get('/next', (req, res) => {
   res.json({ message: 'Season complete' });
 });
 
-/** GET /calendar/current — the current race weekend (if ongoing) */
+/** GET /calendar/current - the current race weekend (if ongoing) */
 router.get('/current', (req, res) => {
   const now = new Date();
 
@@ -73,7 +84,7 @@ router.get('/current', (req, res) => {
   res.json({ active: true, ...current });
 });
 
-/** GET /calendar/:round — specific round */
+/** GET /calendar/:round - specific round */
 router.get('/:round', (req, res) => {
   const round = parseInt(req.params.round);
   const race  = calendarService.getCalendar().find(r => r.round === round);

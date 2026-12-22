@@ -1,7 +1,8 @@
 const { Router } = require('express');
 const state = require('../f1timing/state');
-const { getArchiveTelemetry, getSessionCarData } = require('../f1timing/telemArchive');
+const { getArchiveTelemetry } = require('../f1timing/telemArchive');
 const { loadResult } = require('../f1timing/persistence');
+const { getHealth } = require('../f1timing/archive');
 
 const router = Router();
 
@@ -132,7 +133,7 @@ router.get('/:number', (req, res) => {
 
 /**
  * GET /telemetry/stream/all
- * SSE — pushes all 22 drivers' telemetry on every CarData update (~3.7Hz during session).
+ * SSE - pushes all 22 drivers' telemetry on every CarData update (~3.7Hz during session).
  */
 router.get('/stream/all', (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
@@ -187,7 +188,7 @@ router.get('/stream/all', (req, res) => {
 
 /**
  * GET /telemetry/stream/:number
- * SSE — pushes one driver's telemetry on every CarData update (~3.7Hz during session).
+ * SSE - pushes one driver's telemetry on every CarData update (~3.7Hz during session).
  */
 router.get('/stream/:number', (req, res) => {
   const num = req.params.number;
@@ -254,7 +255,7 @@ router.get('/archive/:filename', async (req, res) => {
   const archivePath = result.meta?.archive_path;
   if (!archivePath) {
     return res.status(404).json({
-      error: 'No archive_path in result meta — file was saved before telemetry support was added',
+      error: 'No archive_path in result meta - file was saved before telemetry support was added',
     });
   }
 
@@ -278,13 +279,13 @@ router.get('/archive/:filename', async (req, res) => {
 
 /**
  * GET /telemetry/archive/:filename/:driver
- * Full session telemetry for one driver — fetched + parsed from F1 static archive.
+ * Full session telemetry for one driver - fetched + parsed from F1 static archive.
  * Cached in memory for 24 h after first request.
  * Response: {session, driver, fastest_lap, sample_count, samples: [{t,d,v,thr,brk,rpm,g,drs}]}
  *   t   = UTC epoch ms
- *   d   = cumulative distance (same units as F1 Position X/Y — meters)
+ *   d   = cumulative distance (same units as F1 Position X/Y - meters)
  *   v   = speed km/h
- *   thr = throttle 0–100
+ *   thr = throttle 0-100
  *   brk = brake 0/1
  *   rpm = engine RPM
  *   g   = gear (0=neutral)
@@ -297,7 +298,7 @@ router.get('/archive/:filename/:driver', async (req, res) => {
   const archivePath = result.meta?.archive_path;
   if (!archivePath) {
     return res.status(404).json({
-      error: 'No archive_path in result meta — file was saved before telemetry support was added',
+      error: 'No archive_path in result meta - file was saved before telemetry support was added',
     });
   }
 
@@ -318,7 +319,7 @@ router.get('/archive/:filename/:driver', async (req, res) => {
     });
   } catch (e) {
     console.error(`[TELEM] Archive fetch failed for ${req.params.filename}/${driverNum}:`, e.message);
-    res.status(503).json({ error: `Archive fetch failed: ${e.message}` });
+    res.status(503).json({ error: `Archive fetch failed: ${e.message}`, archive: getHealth() });
   }
 });
 
