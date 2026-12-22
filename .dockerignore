@@ -1,3 +1,6 @@
 node_modules
 .env
+.git
+.github
+test
 src/data/last_state.json
