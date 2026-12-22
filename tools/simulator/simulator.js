@@ -35,6 +35,8 @@ class Simulator {
     this.brokenPages = new Set();
     this.partialPages = new Map(); // slug -> session keys the page leaves out
     this.connections = 0;
+    this.unanswered = [];
+    this.hanging = 0; // connections to leave without any answer
     this.sessionKey = 9000;
   }
 
@@ -45,12 +47,18 @@ class Simulator {
     const hub = new WebSocketServer({ noServer: true });
     this.server.on('upgrade', (req, socket, head) => {
       if (!this.accepting) return socket.destroy();
+      if (this.hanging > 0) { this.hanging -= 1; this.connections += 1; socket.on('error', () => {}); this.unanswered.push(socket); return undefined; }
       hub.handleUpgrade(req, socket, head, ws => this.#accept(ws));
     });
+    // F1 pings when it has nothing to say: a message at least every 16 seconds, measured on 22 December 2026.
+    this.pings = setInterval(() => this.sockets.forEach(ws => ws.send(JSON.stringify({ type: 6 }) + SEP)), 5000);
     await new Promise(resolve => this.server.listen(port, '127.0.0.1', resolve));
   }
 
   close() {
+    clearInterval(this.pings);
+    this.frozen?.forEach(ws => ws.terminate());
+    this.unanswered.forEach(socket => socket.destroy());
     this.sockets.forEach(ws => ws.terminate());
     return new Promise(resolve => { this.server.close(resolve); this.server.closeAllConnections(); });
   }
@@ -108,6 +116,12 @@ class Simulator {
   }
 
   up() { this.accepting = true; }
+
+  /** The connections stay open, but nothing arrives any more. New connections work. */
+  freeze() {
+    this.frozen = [...(this.frozen || []), ...this.sockets];
+    this.sockets.clear();
+  }
 
   // ── The weekend ────────────────────────────────────────────────────────────
 

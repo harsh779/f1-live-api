@@ -9,6 +9,8 @@ All notable updates to the F1 Insights API.
 Root cause repairs before the 2027 season.
 
 - **Added:** `GET /results/race/:slug`, `season` and `slug` on races and results, `country_code`, `lat` and `lon` on every race, `archive` and `season` on `/status`, `F1_SEASON`, `API_KEY_RATE_LIMIT`, `TRUST_PROXY`.
+- **Fixed:** live timing froze for good when the connection to F1 stayed open but nothing arrived, or never finished opening. Silence now leads to a new connection after 12 seconds in a session and 40 seconds otherwise.
+- **Fixed:** when F1 sends everything except timing for 45 seconds, the complete state is requested again.
 - **Added:** the raw feed of the newest twelve sessions is recorded in the database (`/recordings`), and `tools/replay.js` runs a recording through the feed code.
 - **Changed:** live state goes to Turso at most every five minutes, and always at shutdown. The disk copy stays at every 30 seconds.
 - **Fixed:** the official starting grid (`GridPos`) was dropped. Race and Sprint results now carry `grid`, so grid penalties count.
