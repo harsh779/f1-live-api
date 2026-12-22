@@ -27,6 +27,8 @@ function readResultFile(filename) {
   try { return parseResult(fs.readFileSync(path.join(RESULTS_DIR, filename), 'utf8')); } catch { return null; }
 }
 
+const { createWriteQueue } = require('./writeQueue');
+
 // ── Turso client (optional - gracefully degraded if env vars absent) ──────────
 let _turso = null;
 function getTurso() {
@@ -69,49 +71,40 @@ async function initTurso() {
   }
 }
 
+const writes = createWriteQueue();
+
 /**
- * Mirror an accepted result to Turso. The database can hold a fuller copy than
- * this disk (a fresh container whose rehydration failed), so the same quality
- * rule applies there, and a better database copy is brought back to disk.
+ * Store an accepted result in Turso as well. The database can hold a fuller copy
+ * than this disk (a fresh container whose rehydration failed), so the same quality
+ * rule applies there, and a better database copy is brought back to disk. The
+ * update names the copy it replaces, because during a deploy two servers write.
  */
-async function mirrorResult(filename, data) {
+function mirrorResult(filename, data) {
   const db = getTurso();
   if (!db) return;
-  try {
-    const stored = await db.execute({ sql: 'SELECT data FROM f1_session_results WHERE filename = ?', args: [filename] });
-    const existing = parseResult(stored.rows[0]?.data);
+  writes.add(filename, async () => {
+    const text = JSON.stringify(data);
+    const { rows: [row] } = await db.execute({ sql: 'SELECT data FROM f1_session_results WHERE filename = ?', args: [filename] });
+    if (row?.data === text) return;
+    const existing = parseResult(row?.data);
     if (existing && !isBetterResult(data, existing)) {
-      console.warn(`[TURSO] Kept the fuller stored copy of ${filename}`);
+      console.warn(`[TURSO] Kept the better stored copy of ${filename}`);
       writeFileAtomic(path.join(RESULTS_DIR, filename), JSON.stringify(existing, null, 2));
       return;
     }
-    await db.execute({
-      sql:  'INSERT OR REPLACE INTO f1_session_results (filename, data) VALUES (?, ?)',
-      args: [filename, JSON.stringify(data)],
-    });
-  } catch (e) {
-    console.warn('[TURSO] Failed to mirror result:', e.message);
-  }
-}
-
-/** Mirror the kv store entry to Turso. Failures are logged, never thrown. */
-function _tursoSaveKV(key, value) {
-  const db = getTurso();
-  if (!db) return Promise.resolve();
-  return db.execute({
-    sql:  'INSERT OR REPLACE INTO f1_kv_store (key, value) VALUES (?, ?)',
-    args: [key, typeof value === 'string' ? value : JSON.stringify(value)],
-  }).catch(e => console.warn('[TURSO] Failed to mirror kv:', e.message));
-}
-
-async function saveKV(key, value) {
-  const db = getTurso();
-  if (!db) return false;
-  await db.execute({
-    sql:  'INSERT OR REPLACE INTO f1_kv_store (key, value) VALUES (?, ?)',
-    args: [key, typeof value === 'string' ? value : JSON.stringify(value)],
+    const { rowsAffected } = row
+      ? await db.execute({ sql: 'UPDATE f1_session_results SET data = ?, saved_at = unixepoch() WHERE filename = ? AND data = ?', args: [text, filename, row.data] })
+      : await db.execute({ sql: 'INSERT INTO f1_session_results (filename, data) VALUES (?, ?) ON CONFLICT DO NOTHING', args: [filename, text] });
+    if (!rowsAffected) throw new Error('another server stored a copy at the same moment');
   });
-  return true;
+}
+
+/** Store a value in Turso. Written in the background; the newest value wins. */
+function saveKV(key, value) {
+  const db = getTurso();
+  if (!db) return;
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  writes.add(`kv:${key}`, () => db.execute({ sql: 'INSERT OR REPLACE INTO f1_kv_store (key, value) VALUES (?, ?)', args: [key, text] }));
 }
 
 async function loadKV(key) {
@@ -123,15 +116,17 @@ async function loadKV(key) {
 
 /**
  * On startup: pull any session result files stored in Turso that are missing
- * from the local filesystem (e.g. after an ephemeral container restart).
+ * from the local filesystem (e.g. after an ephemeral container restart), and
+ * send back any that are better here. Returns false when Turso did not answer.
  */
 async function rehydrateFromTurso() {
   const db = getTurso();
-  if (!db) return;
+  if (!db) return true;
   try {
     // Rehydrate session results
     const rows = await db.execute('SELECT filename, data FROM f1_session_results');
     let restored = 0;
+    const remote = new Map(rows.rows.map(row => [row.filename, parseResult(row.data)]));
     for (const row of rows.rows) {
       const stored = parseResult(row.data);
       if (!RESULT_FILENAME_RE.test(row.filename) || !isUsableResult(stored)) continue;
@@ -146,6 +141,13 @@ async function rehydrateFromTurso() {
     }
     if (restored > 0) console.log(`[TURSO] Rehydrated ${restored} session result(s) from Turso`);
 
+    for (const filename of listResults(null)) {
+      const local = readResultFile(filename);
+      if (!isUsableResult(local)) continue;
+      const stored = remote.get(filename);
+      if (!isUsableResult(stored) || (JSON.stringify(local) !== JSON.stringify(stored) && isBetterResult(local, stored))) mirrorResult(filename, local);
+    }
+
     // Rehydrate last_state
     if (!loadLastState()) {
       const kv = await db.execute({ sql: "SELECT value FROM f1_kv_store WHERE key = 'last_state'", args: [] });
@@ -156,8 +158,10 @@ async function rehydrateFromTurso() {
         } catch {}
       }
     }
+    return true;
   } catch (e) {
     console.warn('[TURSO] Rehydrate failed:', e.message);
+    return false;
   }
 }
 
@@ -372,7 +376,8 @@ function saveLastState(snapshot) {
   try {
     const text = JSON.stringify(snapshot);
     writeFileAtomic(LAST_STATE_FILE, text);
-    return _tursoSaveKV('last_state', text);
+    saveKV('last_state', text);
+    return writes.flush();
   } catch (e) {
     console.warn('[F1] Failed to persist live state:', e.message);
     return Promise.resolve();
@@ -400,6 +405,7 @@ module.exports = {
   saveLastState,
   loadLastState,
   saveKV,
+  flushWrites: writes.flush,
   loadKV,
   initTurso,
   rehydrateFromTurso,

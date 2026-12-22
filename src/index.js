@@ -17,6 +17,11 @@ const backfill = () => backfillResults()
   .then(({ missing, saved }) => { if (missing) console.log(`[BACKFILL] ${saved} of ${missing} missing session(s) saved`); })
   .catch(e => console.warn('[BACKFILL]', e.message));
 
+/** The database was unreachable at startup. Keep trying, or earlier results stay missing. */
+function retryRehydration() {
+  setTimeout(async () => { if (!await persistence.rehydrateFromTurso()) retryRehydration(); }, MINUTE).unref();
+}
+
 /**
  * The order matters. Everything already known is restored before the live feed
  * connects, because the feed's first message can end a session and store its
@@ -24,7 +29,7 @@ const backfill = () => backfillResults()
  */
 async function bootstrap() {
   await persistence.initTurso();
-  await persistence.rehydrateFromTurso();
+  if (!await persistence.rehydrateFromTurso()) retryRehydration();
   state.restore();
   calendarService.hookSessionInfo(state);
   await calendarService.init();

@@ -46,3 +46,30 @@ test('an accepted result is mirrored', async () => {
   await settle();
   assert.equal((await stored()).results.length, 22);
 });
+
+test('writes stay in order, repeat until they succeed, and the newest value wins', async () => {
+  const { createWriteQueue } = require('../src/f1timing/writeQueue');
+  const queue = createWriteQueue({ firstRetryMs: 5, log: { warn() {} } });
+  const done = [];
+  let refuse = 2;
+  const write = (label, ms) => async () => {
+    await new Promise(resolve => setTimeout(resolve, ms));
+    if (label === 'final' && refuse-- > 0) throw new Error('offline');
+    done.push(label);
+  };
+  queue.add('race', write('provisional', 30)); // slow
+  queue.add('race', write('replaced', 0));
+  queue.add('race', write('final', 0)); // fast, and refused twice
+  queue.add('sprint', write('sprint', 0));
+  await queue.flush();
+  assert.deepEqual(done, ['provisional', 'final', 'sprint']);
+  assert.equal(queue.size(), 0);
+});
+
+test('a better local copy is sent to the database at startup', async () => {
+  await db.execute('DELETE FROM f1_session_results');
+  fs.writeFileSync(onDisk, JSON.stringify(build(22)));
+  assert.equal(await p.rehydrateFromTurso(), true);
+  await p.flushWrites();
+  assert.equal((await stored()).results.length, 22);
+});
