@@ -5,6 +5,8 @@ const WebSocket  = require('ws');
 const { decompress } = require('./decompress');
 const { LIVE_ORIGIN } = require('../config/endpoints');
 const state = require('./state');
+const { createRecorder } = require('./recorder');
+const { recordings } = require('./persistence');
 
 const ORIGIN     = new URL(LIVE_ORIGIN);
 const PORT       = Number(ORIGIN.port) || (ORIGIN.protocol === 'https:' ? 443 : 80);
@@ -70,6 +72,8 @@ const BASE_HEADERS = {
   'Origin':          'https://www.formula1.com',
 };
 
+const recorder = createRecorder({ state, store: recordings });
+let recorderTimer  = null;
 let ws             = null;
 let reconnectTimer = null;
 let reconnectDelay = 2000;
@@ -152,6 +156,7 @@ function processFeedMessage(rawTopic, rawData) {
 function handleFrames(raw) {
   const frames = raw.split(RECORD_SEP).filter(f => f.trim());
   for (const frame of frames) {
+    recorder.frame(frame);
     let msg;
     try { msg = JSON.parse(frame); } catch { continue; }
 
@@ -316,15 +321,19 @@ function scheduleReconnect() {
 function start() {
   if (PROXY_URL) console.log(`[F1] Proxy enabled: ${PROXY_URL.hostname}:${PROXY_URL.port}`);
   stopped = false;
+  recorderTimer = setInterval(() => recorder.tick().catch(error => console.warn('[RECORDER]', error.message)), 5000);
   connect();
 }
 
+/** Resolves when the running recording is stored. */
 function stop() {
   stopped = true;
+  clearInterval(recorderTimer);
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   if (pingTimer)      { clearInterval(pingTimer);     pingTimer = null; }
   if (ws)             { ws.terminate(); ws = null; }
   state.connected = false;
+  return recorder.end().catch(() => {});
 }
 
 module.exports = { start, stop, handleFrames };
