@@ -83,3 +83,13 @@ test('a flush keeps the process alive until a refused write is stored', () => {
   const { stdout } = spawnSync(process.execPath, ['-e', script], { cwd: path.join(__dirname, '..'), encoding: 'utf8' });
   assert.equal(stdout.trim(), 'stored');
 });
+
+test('live state goes to the database at most every five minutes, and always when stopping', async () => {
+  const stored = async () => JSON.parse((await db.execute("SELECT value FROM f1_kv_store WHERE key = 'last_state'")).rows[0].value).n;
+  await p.saveLastState({ n: 1 }, { final: true });
+  await p.saveLastState({ n: 2 });
+  assert.equal(await stored(), 1);
+  assert.equal(p.loadLastState().n, 2);
+  await p.saveLastState({ n: 3 }, { final: true });
+  assert.equal(await stored(), 3);
+});

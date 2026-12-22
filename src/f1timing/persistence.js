@@ -371,12 +371,21 @@ function loadResultsByType(type, season = SEASON) {
     .map(({ data }) => data);
 }
 
-/** Persist the current live state snapshot to disk (survives restarts). */
-function saveLastState(snapshot) {
+const REMOTE_STATE_MS = 5 * 60_000;
+let remoteStateAt = 0;
+
+/**
+ * Persist the current live state to disk, and to the database at most every five minutes:
+ * each copy is the whole state, and hosting counts it as traffic. `final` saves it everywhere now.
+ */
+function saveLastState(snapshot, { final = false } = {}) {
   try {
     const text = JSON.stringify(snapshot);
     writeFileAtomic(LAST_STATE_FILE, text);
-    saveKV('last_state', text);
+    if (final || Date.now() - remoteStateAt >= REMOTE_STATE_MS) {
+      remoteStateAt = Date.now();
+      saveKV('last_state', text);
+    }
     return writes.flush();
   } catch (e) {
     console.warn('[F1] Failed to persist live state:', e.message);
