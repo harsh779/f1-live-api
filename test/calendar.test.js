@@ -115,3 +115,23 @@ test('a page that lists only part of a weekend never replaces known times', asyn
   try { await calendar.refresh(); } finally { global.fetch = real; }
   assert.deepEqual(calendar.getCalendar().find(race => race.slug === 'china').sessions, before);
 });
+
+test('without a saved copy, a partial page leaves out that race and nothing else', async () => {
+  const real = global.fetch;
+  global.fetch = async url => (String(url).endsWith('/china')
+    ? { ok: true, status: 200, text: async () => `<script type="application/ld+json">${JSON.stringify({ name: 'x', subEvent: [{ name: 'Race - Chinese Grand Prix', startDate: raceDate(1) }] })}</script>` }
+    : real(url));
+  try { await calendar.refresh(); } finally { global.fetch = real; }
+  assert.equal(calendar.getCalendar().length, 22);
+  assert.deepEqual(calendar.getOmitted(), ['china']);
+});
+
+test('a session that F1 postponed keeps its new time while the feed still shows the old one', () => {
+  const old = `${SEASON}-07-03T14:00:00.000Z`; const moved = `${SEASON}-07-04T09:00:00.000Z`;
+  calendar._setCalendar([{ slug: 'x', round: 1, name: 'X Grand Prix', season: SEASON, sessions: { qualifying: moved, race: `${SEASON}-07-04T14:00:00.000Z` } }]);
+  const live = SessionStatus => ({ Meeting: { Name: 'X Grand Prix' }, Name: 'Qualifying', Type: 'Qualifying', StartDate: `${SEASON}-07-03T14:00:00`, GmtOffset: '00:00:00', SessionStatus });
+  calendar.applySessionInfo(live('Inactive'));
+  assert.equal(calendar.getCalendar()[0].sessions.qualifying, moved);
+  calendar.applySessionInfo(live('Started'));
+  assert.equal(calendar.getCalendar()[0].sessions.qualifying, old, 'a running session is always right');
+});

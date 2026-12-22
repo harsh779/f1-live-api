@@ -72,30 +72,49 @@ test('a tyre survives an ordinary lap update end to end through the feed client'
 
 const rows = (order, laps = 10) => ({ Lines: Object.fromEntries(order.map((num, i) => [num, { Position: String(i + 1), NumberOfLaps: laps }])) });
 
-test('a correction after the final result is stored, the next session is not', () => {
+test('a correction after the final result is confirmed with a snapshot, whatever arrives in between', () => {
   const { loadResult } = require('../src/f1timing/persistence');
   state.reset();
-  let filename;
+  let filename; let asked = 0;
   state.once('session:saved', event => { filename = event.filename; });
-  state.applySnapshot({ SessionInfo: sessionInfo({ Key: 501, StartDate: '2026-07-05T15:00:00' }), TimingData: rows(['1', '2', '3']), DriverList: driverList(3), TimingAppData: { Lines: { 1: { GridPos: '3' }, 2: { GridPos: '0' } } } });
+  const realTimeout = global.setTimeout;
+  const fire = change => { // run the short wait at once
+    global.setTimeout = work => { work(); return { unref() {} }; };
+    try { change(); } finally { global.setTimeout = realTimeout; }
+  };
+  const count = () => { asked += 1; };
+  state.on('snapshot:wanted', count);
+  const info = sessionInfo({ Key: 501, StartDate: '2026-07-05T15:00:00' });
+  const snapshot = TimingData => ({ SessionInfo: info, TimingData, DriverList: driverList(3) });
+  state._schedulePersist = () => {};
+  state.applySnapshot({ ...snapshot(rows(['1', '2', '3'])), TimingAppData: { Lines: { 1: { GridPos: '3' }, 2: { GridPos: '0' } } } });
   const order = () => loadResult(filename).results.map(r => r.driver_number).join();
   assert.equal(order(), '1,2,3');
   assert.deepEqual(loadResult(filename).results.map(r => r.grid), [3, 0, undefined]);
-  state.applyUpdate('TimingData', { Lines: { 1: { Position: '2' }, 2: { Position: '1' } } });
-  assert.equal(order(), '2,1,3', 'the penalty is taken over');
-  state.applyUpdate('TimingData', { Lines: { 1: { Position: '1', NumberOfLaps: 0 }, 2: { Position: '2', NumberOfLaps: 0 }, 3: { NumberOfLaps: 0 } } });
-  assert.equal(order(), '2,1,3', 'timing of the next session changes nothing');
+
+  // The next session's timing without a lap count, before its SessionInfo.
+  fire(() => state.applyUpdate('TimingData', { Lines: { 3: { Position: '1' }, 1: { Position: '3' } } }));
+  assert.equal(asked, 1);
+  assert.equal(order(), '1,2,3', 'an update alone changes nothing');
+  state.applySnapshot(snapshot(rows(['3', '2', '1'], 0)));
+  assert.equal(order(), '1,2,3', 'fewer laps are another session');
+
+  // A real penalty, together with a corrected lap count.
+  state.applySnapshot(snapshot(rows(['2', '1', '3'], 11)));
+  assert.equal(order(), '2,1,3');
+  delete state._schedulePersist;
+  state.off('snapshot:wanted', count);
 });
 
 test('a new session asks for a full snapshot, a snapshot itself does not', () => {
   state.reset();
   let asked = 0;
   const count = () => { asked += 1; };
-  state.on('session:changed', count);
+  state.on('snapshot:wanted', count);
   state.applySnapshot({ SessionInfo: sessionInfo({ Key: 601 }) });
   state.applySnapshot({ SessionInfo: sessionInfo({ Key: 602 }) });
   assert.equal(asked, 0);
   state.applyUpdate('SessionInfo', sessionInfo({ Key: 603 }));
   assert.equal(asked, 1);
-  state.off('session:changed', count);
+  state.off('snapshot:wanted', count);
 });

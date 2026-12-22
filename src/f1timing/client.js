@@ -142,7 +142,7 @@ function subscribe() {
   sendFrame({ type: 1, invocationId: String(++lastInvocation), target: 'Subscribe', arguments: [TOPICS] });
 }
 
-state.on('session:changed', () => { if (state.connected) subscribe(); });
+state.on('snapshot:wanted', () => { if (state.connected) subscribe(); });
 
 function processFeedMessage(rawTopic, rawData) {
   const [topic, data] = decodeTopic(rawTopic, rawData);

@@ -164,7 +164,11 @@ class Simulator {
     // F1 replaces every topic when a session starts. SessionInfo carries the new key.
     const { SessionInfo, ...rest } = clone(this.topics);
     const messages = [['SessionInfo', SessionInfo], ...Object.entries(rest)];
-    if (lateInfo) messages.push(messages.shift());
+    if (lateInfo) {
+      messages.push(messages.shift());
+      // The worst case: nothing in the early timing shows that it is a new session.
+      Object.values(rest.TimingData.Lines).forEach(line => { delete line.NumberOfLaps; });
+    }
     this.sockets.forEach(ws => messages.forEach(([topic, data]) =>
       ws.send(JSON.stringify({ type: 1, target: 'feed', arguments: [topic, data, ''] }) + SEP)));
   }

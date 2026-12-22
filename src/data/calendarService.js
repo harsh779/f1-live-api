@@ -97,6 +97,8 @@ function withTrack(race, season = SEASON) {
   return { ...race, ...clone(facts), season };
 }
 
+class PartialPageError extends Error {}
+
 /** A race from its page, or null when the page has no race time published. */
 function parseRacePage(slug, html) {
   const event = extractEvent(html);
@@ -111,7 +113,7 @@ function parseRacePage(slug, html) {
   // Every weekend has Qualifying, and a Sprint always has its own Qualifying.
   // Picks lock on these times, so a page without them is not a schedule.
   if (!sessions.qualifying || Boolean(sessions.sprint) !== Boolean(sessions.sprint_qualifying)) {
-    throw new Error('the page lists only part of the weekend');
+    throw new PartialPageError('the page lists only part of the weekend');
   }
 
   const place = event.location || {};
@@ -159,8 +161,9 @@ async function buildCalendar() {
     try {
       race = parseRacePage(slug, await fetchHtml(`${SEASON_URL}/${slug}`));
     } catch (e) {
-      if (!known) throw new Error(`Calendar refresh abandoned: ${slug} could not be read (${e.message}) and has no last-good entry`);
-      console.warn(`[CAL] ${slug} could not be read (${e.message}); keeping its last-good entry`);
+      if (!known && e instanceof PartialPageError) race = null; // the same as no schedule yet
+      else if (!known) throw new Error(`Calendar refresh abandoned: ${slug} could not be read (${e.message}) and has no last-good entry`);
+      else console.warn(`[CAL] ${slug} could not be read (${e.message}); keeping its last-good entry`);
     }
     if (race === null && !known) {
       console.warn(`[CAL] ${slug} has no published race time yet; left out of the calendar`);
@@ -255,7 +258,10 @@ function applySessionInfo(sessionInfo) {
   if (!race || !key || !iso) return false;
 
   let changed = applyMeeting(race, sessionInfo.Meeting);
-  if (Date.parse(race.sessions[key]) !== Date.parse(iso)) {
+  // A postponed session keeps its old time in the feed until it starts.
+  const waiting = !sessionInfo.SessionStatus || sessionInfo.SessionStatus === 'Inactive';
+  const postponed = waiting && Date.parse(race.sessions[key]) > Date.parse(iso);
+  if (!postponed && Date.parse(race.sessions[key]) !== Date.parse(iso)) {
     race.sessions[key] = iso;
     if (key === 'race') race.date = iso;
     changed = true;

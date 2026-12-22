@@ -1,6 +1,6 @@
 const { EventEmitter } = require('events');
 const { deepMerge }    = require('./merge');
-const { classificationKey } = require('./resultQuality');
+const { orderKey, hasFewerLaps } = require('./resultQuality');
 const persistence      = require('./persistence');
 
 /** Which state field holds each feed topic. */
@@ -28,6 +28,8 @@ const REPLACED_TOPICS = new Set(['Heartbeat', 'CarData', 'Position']);
 
 /** Topics that can complete a finished session's classification. */
 const ARCHIVE_TOPICS = new Set(['SessionInfo', 'TimingData']);
+
+const SNAPSHOT_DELAY_MS = 5000;
 
 class F1State extends EventEmitter {
   constructor() {
@@ -163,7 +165,7 @@ class F1State extends EventEmitter {
       this[field] = data;
     }
     for (const [topic, data] of present) this._announce(topic, data);
-    this._archiveIfFinished();
+    this._archiveIfFinished({ complete: true });
   }
 
   /** A changed SessionInfo.Key means F1 rolled to a different session. */
@@ -173,10 +175,10 @@ class F1State extends EventEmitter {
     if (incoming != null && current != null && incoming !== current) {
       this._resetSessionScopedState();
       this._savedStatus = null;
-      this._savedKey = null;
+      this._savedLines = null;
       // Timing for the new session may have arrived before this message and was just
       // cleared with the old session's. Only a full snapshot can bring it back.
-      if (!complete) this.emit('session:changed');
+      if (!complete) this.emit('snapshot:wanted');
     }
   }
 
@@ -193,27 +195,40 @@ class F1State extends EventEmitter {
    * on 'Finalised'/'Ends' (steward confirmed). A session with no classification
    * yet is left unarchived, so the next timing update tries again.
    *
-   * After the final copy, F1 may still correct the order, for example for a
-   * penalty. A new order over the same laps is such a correction. Anything else
-   * belongs to the next session and must not touch this result.
+   * After the final copy F1 may still correct the order, for example for a penalty.
+   * Single updates cannot prove that, because the first timing of the next session
+   * can arrive before its SessionInfo. So a change only asks F1 for a complete
+   * snapshot, and only a snapshot that still shows this session is stored.
    */
-  _archiveIfFinished() {
+  _archiveIfFinished({ complete = false } = {}) {
     const status = this.sessionInfo?.SessionStatus;
     const stage  = status === 'Finalised' || status === 'Ends' ? 'final'
       : status === 'Finished' ? 'provisional' : null;
     if (!stage) return;
-    const key = classificationKey(this.timingData?.Lines);
-    if (this._savedStatus === 'final' || this._savedStatus === stage) {
-      const corrected = key && this._savedKey && key.laps === this._savedKey.laps && key.order !== this._savedKey.order;
-      if (!corrected) return;
-      console.log('[F1] The classification was corrected after the session');
+    const lines = this.timingData?.Lines;
+    if (this._savedStatus === 'final') {
+      if (orderKey(lines) === orderKey(this._savedLines)) return;
+      if (!complete) return this._requestSnapshot();
+      if (hasFewerLaps(lines, this._savedLines)) return;
+      console.log('[F1] F1 corrected the classification after the session');
+    } else if (this._savedStatus === stage) {
+      return;
     }
 
     const { filename } = persistence.saveSessionResult(this);
     if (!filename) return;
     this._savedStatus = stage;
-    this._savedKey = key;
+    this._savedLines = lines;
     this.emit('session:saved', { filename, session: this.sessionInfo });
+  }
+
+  _requestSnapshot() {
+    if (this._snapshotTimer) return;
+    this._snapshotTimer = setTimeout(() => {
+      this._snapshotTimer = null;
+      this.emit('snapshot:wanted');
+    }, SNAPSHOT_DELAY_MS);
+    this._snapshotTimer.unref();
   }
 
   _schedulePersist() {
