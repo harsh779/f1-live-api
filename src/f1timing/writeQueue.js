@@ -8,6 +8,7 @@ function createWriteQueue({ firstRetryMs = 1000, maxRetryMs = 60000, log = conso
   let working = null;
   let failures = 0;
   let wake = null;
+  let flushing = 0;
 
   async function work() {
     while (waiting.size > 0) {
@@ -20,7 +21,7 @@ function createWriteQueue({ firstRetryMs = 1000, maxRetryMs = 60000, log = conso
         failures += 1;
         const pause = Math.min(firstRetryMs * 2 ** (failures - 1), maxRetryMs);
         log.warn(`[TURSO] ${key} not stored yet (${e.message}); trying again in ${pause / 1000}s`);
-        await new Promise(resolve => { const timer = setTimeout(resolve, pause); timer.unref?.(); wake = () => { clearTimeout(timer); resolve(); }; });
+        await new Promise(resolve => { const timer = setTimeout(resolve, pause); if (!flushing) timer.unref?.(); wake = () => { clearTimeout(timer); resolve(); }; });
         wake = null;
       }
     }
@@ -34,8 +35,11 @@ function createWriteQueue({ firstRetryMs = 1000, maxRetryMs = 60000, log = conso
     },
     /** Resolves when everything is stored. A write waiting for its retry is tried at once. */
     async flush() {
-      wake?.();
-      while (working) await working;
+      flushing += 1; // from here on a waiting retry keeps the process alive
+      try {
+        wake?.();
+        while (working) await working;
+      } finally { flushing -= 1; }
     },
     size: () => waiting.size,
   };

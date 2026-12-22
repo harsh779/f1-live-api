@@ -73,3 +73,13 @@ test('a better local copy is sent to the database at startup', async () => {
   await p.flushWrites();
   assert.equal((await stored()).results.length, 22);
 });
+
+test('a flush keeps the process alive until a refused write is stored', () => {
+  const { spawnSync } = require('child_process');
+  const script = `const { createWriteQueue } = require('./src/f1timing/writeQueue');
+    const queue = createWriteQueue({ firstRetryMs: 5, log: { warn() {} } }); let refuse = 3;
+    queue.add('race', async () => { if (refuse-- > 0) throw new Error('offline'); });
+    queue.flush().then(() => console.log('stored'));`;
+  const { stdout } = spawnSync(process.execPath, ['-e', script], { cwd: path.join(__dirname, '..'), encoding: 'utf8' });
+  assert.equal(stdout.trim(), 'stored');
+});
