@@ -94,3 +94,13 @@ test('a date outside every weekend matches no race', async () => {
   assert.equal(calendar.findRaceByDate(raceDate(3)).slug, 'miami');
   assert.equal(calendar.findRaceByDate('2001-01-01T00:00:00'), null);
 });
+
+test('the last race of the old season never changes the new calendar', () => {
+  const race = { slug: 'united-arab-emirates', round: 1, name: 'Abu Dhabi Grand Prix', season: SEASON, sessions: { race: `${SEASON}-12-12T13:00:00.000Z` } };
+  calendar._setCalendar([race]);
+  const live = StartDate => ({ Meeting: { Name: 'Abu Dhabi Grand Prix', Number: 1 }, Name: 'Race', Type: 'Race', StartDate, GmtOffset: '04:00:00' });
+  assert.equal(calendar.applySessionInfo(live(`${SEASON - 1}-12-06T17:00:00`)), false);
+  assert.equal(calendar.getCalendar()[0].sessions.race, race.sessions.race);
+  assert.equal(calendar.applySessionInfo(live(`${SEASON}-12-12T18:00:00`)), true, 'a changed start time of this race is taken over');
+  assert.equal(calendar.getCalendar()[0].sessions.race, `${SEASON}-12-12T14:00:00.000Z`);
+});

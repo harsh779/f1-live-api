@@ -22,6 +22,7 @@ const cacheFile = season => path.join(DATA_DIR, `${cacheKey(season)}.json`);
 const SEASON_URL = `${SITE_ORIGIN}/en/racing/${SEASON}`;
 const MIN_RACES = 15;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const RESCHEDULE_WINDOW_MS = 14 * DAY_MS;
 
 let calendar = [];
 let lastRefresh = null;
@@ -200,9 +201,16 @@ function findRaceByDate(date, races = calendar) {
 
 const findRaceBySlug = slug => calendar.find(r => r.slug === slug) || null;
 
+/**
+ * The race an F1 meeting belongs to. A name alone is not enough: until the first
+ * session of a new season, the live feed still shows the last race of the old
+ * one, and most races keep their name. A named race must also be close in time.
+ */
 function findRaceForMeeting(meeting, startDate) {
+  const at = Date.parse(toOffsetIso(startDate, null));
+  const isNear = race => Math.abs(Date.parse(race.sessions.race) - at) <= RESCHEDULE_WINDOW_MS;
   return findRaceByDate(startDate)
-    || calendar.find(r => normalizeName(r.name) === normalizeName(meeting?.Name))
+    || calendar.find(r => normalizeName(r.name) === normalizeName(meeting?.Name) && isNear(r))
     || null;
 }
 

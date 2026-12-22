@@ -84,6 +84,16 @@ const TRACKS = {
     lat: 40.4712, lon: -3.6056,
     track: { length_km: 5.474, laps: 52, corners: 20, first_gp: 2026, lap_record: 'TBC' },
   },
+  'portugal': {
+    circuit: 'Algarve International Circuit', city: 'Portimão', country: 'Portugal', country_code: 'pt',
+    lat: 37.2319, lon: -8.6319,
+    track: { length_km: 4.653, laps: 66, corners: 15, first_gp: 2020, lap_record: '1:18.750' },
+  },
+  'turkey': {
+    circuit: 'Istanbul Park', city: 'Istanbul', country: 'Türkiye', country_code: 'tr',
+    lat: 40.9517, lon: 29.4050,
+    track: { length_km: 5.338, laps: 58, corners: 14, first_gp: 2005, lap_record: '1:24.770' },
+  },
   'azerbaijan': {
     circuit: 'Baku City Circuit', city: 'Baku', country: 'Azerbaijan', country_code: 'az',
     lat: 40.3725, lon: 49.8533,
